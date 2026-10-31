@@ -268,7 +268,7 @@ Item {
                     Stat{width:(parent.width-30)/4;height:90;label:'VIDEO MEMORY';value:Model.pct(root.gpu.memUsedPct);hint:Model.size(root.gpu.memUsed)+' of '+Model.size(root.gpu.memTotal)}
                     Stat{width:(parent.width-30)/4;height:90;label:'POWER';value:Model.watts(root.gpu.powerW);hint:root.gpu.powerLimitW&&root.gpu.powerPct!==null&&root.gpu.powerPct!==undefined?Math.round(root.gpu.powerPct)+'% of a '+Math.round(root.gpu.powerLimitW)+' W limit':root.gpu.powerLimitW?'limit '+Math.round(root.gpu.powerLimitW)+' W':'no limit reported'}
                     Stat{width:(parent.width-30)/4;height:90;label:'CLOCK';value:Model.mhz(root.gpu.clockSmMhz);hint:root.gpu.clockSmMaxMhz&&root.gpu.clockPct!==null&&root.gpu.clockPct!==undefined?Math.round(root.gpu.clockPct)+'% of '+Model.mhz(root.gpu.clockSmMaxMhz):root.gpu.clockSmMaxMhz?'peak '+Model.mhz(root.gpu.clockSmMaxMhz):'peak unknown'}
-                    Stat{width:(parent.width-30)/4;height:90;label:'STATE';value:Model.pstate(root.gpu.pstate);hint:(root.gpu.throttleActive||[]).length?'held back · '+(root.gpu.throttleActive||[]).length+' reason(s)':'nothing holding it back'}
+                    Stat{width:(parent.width-30)/4;height:90;label:'STATE';value:root.gpu.asleep?'Asleep':root.gpu.dozing?'Idle':Model.pstate(root.gpu.pstate);hint:root.gpu.asleep?'powered down · not being woken':root.gpu.dozing?'letting it power down':(root.gpu.throttleActive||[]).length?'held back · '+(root.gpu.throttleActive||[]).length+' reason(s)':'nothing holding it back'}
                 }
                 Rectangle {width:parent.width;height:214;radius:14;color:root.card;border.color:root.cardEdge
                     Column {anchors.fill:parent;anchors.margins:14;spacing:9

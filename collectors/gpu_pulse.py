@@ -441,10 +441,169 @@ def amd_sample(card):
     }
 
 
+# ---- runtime power management ----------------------------------------------
+# A hybrid laptop's discrete GPU powers itself down when nothing is using it
+# (PCI runtime D3). Holding NVML open, or asking it for numbers every three
+# seconds, counts as using it, so this collector used to keep the card awake
+# and spend battery on a readout that said "idle" (issue #11).
+#
+# The PCI function's `power/runtime_status` is plain sysfs, and reading it does
+# not wake the card. So the order of operations is: look there first, and only
+# talk to NVML when that cannot wake anything. While the card sleeps NVML stays
+# closed (no /dev/nvidia* held), and when the card is awake but idle the
+# collector closes NVML too and waits for the card to suspend. If it never
+# does, something else is holding it up and polling costs nothing extra, so
+# sampling resumes, backing off longer each time the wait turns out useless.
+#
+# Cards with runtime PM off (`power/control` = on, which is what desktops have)
+# are "unmanaged": nothing here applies and they behave exactly as before.
+PCI_ROOT = '/sys/bus/pci/devices'
+ASLEEP_STATES = frozenset(('suspended', 'suspending'))
+
+
+def nvidia_functions():
+    """sysfs directories of NVIDIA display functions driven by `nvidia`.
+
+    Class 0x03xxxx leaves out the card's HDMI-audio function (0x0403), which
+    suspends on its own schedule: on the machine this was written on it reads
+    `suspended` while the GPU beside it reads `active`. Requiring the `nvidia`
+    driver leaves out a card handed to vfio-pci for a VM, or running nouveau,
+    where there is no NVML session to hold open in the first place.
+    """
+    found = []
+    for dev in sorted(glob.glob(os.path.join(PCI_ROOT, '*'))):
+        if read_text(os.path.join(dev, 'vendor')) != '0x10de':
+            continue
+        if not read_text(os.path.join(dev, 'class')).startswith('0x03'):
+            continue
+        if os.path.basename(os.path.realpath(os.path.join(dev, 'driver'))) != 'nvidia':
+            continue
+        found.append(dev)
+    return found
+
+
+def power_state():
+    """What the NVIDIA cards' runtime power management says, from sysfs only.
+
+    mode is 'unmanaged' (no such card, or runtime PM is off for one of them),
+    'asleep' (every card suspended or suspending: do not ask NVML anything) or
+    'awake'. An unreadable status counts as awake, which is the old behaviour.
+    """
+    funcs = nvidia_functions()
+    out = {'mode': 'unmanaged', 'count': len(funcs), 'delayS': None}
+    if not funcs:
+        return out
+    states = []
+    delays = []
+    for dev in funcs:
+        if read_text(os.path.join(dev, 'power/control')) != 'auto':
+            return out
+        states.append(read_text(os.path.join(dev, 'power/runtime_status')))
+        # Not every driver exposes this (it errors with EIO on the machine this
+        # was written on), so it only ever lengthens the wait.
+        delay = read_int(os.path.join(dev, 'power/autosuspend_delay_ms'))
+        if delay and delay > 0:
+            delays.append(delay / 1000.0)
+    out['mode'] = 'asleep' if all(s in ASLEEP_STATES for s in states) else 'awake'
+    out['delayS'] = max(delays) if delays else None
+    return out
+
+
+class Doze(object):
+    """When to stop asking a card questions so that it can power down.
+
+    live     NVML open, sampled every tick.
+    waiting  NVML closed, card still awake; given time to suspend.
+    asleep   Card suspended; sysfs only.
+
+    All times are monotonic seconds passed in by the caller, so the policy can
+    be tested without sleeping.
+    """
+    IDLE_AFTER = 12.0    # seconds of idle readings before letting go (4 samples)
+    SETTLE = 30.0        # how long a released card gets to suspend
+    HOLDOFF = 300.0      # first pause after a wait that did not work
+    HOLDOFF_MAX = 3600.0
+
+    def __init__(self):
+        self.phase = 'live'
+        self.idle_since = None
+        self.released_at = 0.0
+        self.quiet_until = 0.0
+        self.holdoff = self.HOLDOFF
+
+    def unmanaged(self):
+        self.phase = 'live'
+        self.idle_since = None
+
+    def asleep(self):
+        self.phase = 'asleep'
+        self.idle_since = None
+        self.quiet_until = 0.0
+        self.holdoff = self.HOLDOFF
+
+    def awake(self, now, delay_s):
+        """The card is awake. 'wait' keeps NVML closed this tick, 'sample' opens it."""
+        if self.phase == 'asleep':
+            # Somebody else woke it. Look at once, and treat it as busy until
+            # twelve quiet seconds say otherwise.
+            self.phase = 'live'
+            self.idle_since = None
+        if self.phase == 'waiting':
+            if now - self.released_at < max(self.SETTLE, 3 * (delay_s or 0)):
+                return 'wait'
+            # Still awake with nobody asking it anything: another process holds
+            # it up. Polling cannot make that worse, so go back to polling, and
+            # do not try again for a while (longer each time it fails).
+            self.phase = 'live'
+            self.idle_since = None
+            self.quiet_until = now + self.holdoff
+            self.holdoff = min(self.HOLDOFF_MAX, self.holdoff * 2)
+        return 'sample'
+
+    def observe(self, idle, now):
+        """After a sample: True when NVML should be closed now."""
+        if not idle:
+            self.idle_since = None
+            return False
+        if self.idle_since is None:
+            self.idle_since = now
+        if now < self.quiet_until or now - self.idle_since < self.IDLE_AFTER:
+            return False
+        self.phase = 'waiting'
+        self.released_at = now
+        self.idle_since = None
+        return True
+
+
+DOZE = Doze()
+
+
+def asleep_card(prior):
+    """A suspended card, described without asking it anything.
+
+    Busy is 0 because a card that is powered down is not working, which is a
+    fact rather than a reading. Everything that would need a question stays
+    null so the panel shows a dash, not an invented 0 W or 0 C.
+    """
+    prior = prior or {}
+    return {
+        'vendor': 'nvidia', 'name': prior.get('name') or 'NVIDIA GPU',
+        'asleep': True, 'busyPct': 0.0,
+        'memTotal': prior.get('memTotal'), 'memUsed': None, 'memUsedPct': None,
+        'tempC': None, 'powerW': None, 'powerLimitW': None,
+        'clockSmMhz': None, 'clockSmMaxMhz': None, 'pstate': None,
+        'throttleReasons': [], 'throttleActive': [], 'violations': {},
+    }
+
+
 # ---- assembly ------------------------------------------------------------
 
 NVML = Nvml()
 NVML_READY = False
+# True while NVML is closed on purpose (card asleep, or being let go to sleep),
+# as opposed to closed because there is no driver.
+NVML_PAUSED = False
+LAST_DRIVER = ''
 INTEL = []
 AMD = []
 # When the hardware list was last rebuilt, and how often it may be rebuilt while
@@ -467,16 +626,34 @@ def discover_hardware():
     restarted the unit by hand. It is also how a driver reload is recovered
     from, since the device handles do not survive one.
     """
-    global NVML, NVML_READY, INTEL, AMD, LAST_SCAN, NVML_BLANKS
-    if NVML_READY:
-        NVML.stop()
-    NVML = Nvml()
-    NVML_READY = NVML.start()
+    global INTEL, AMD, LAST_SCAN
+    pause_nvml()
+    # A sleeping card must not be woken just to find out it exists; the first
+    # sample opens NVML once the card is awake.
+    if DOZE.phase == 'live' and power_state()['mode'] != 'asleep':
+        open_nvml()
     INTEL = intel_cards()
     AMD = drm_cards('0x1002')
     LAST_SCAN = time.time()
+    return NVML_READY or DOZE.phase != 'live' or bool(INTEL) or bool(AMD)
+
+
+def open_nvml():
+    global NVML, NVML_READY, NVML_PAUSED, NVML_BLANKS
+    NVML = Nvml()
+    NVML_READY = NVML.start()
+    NVML_PAUSED = False
     NVML_BLANKS = 0
-    return NVML_READY or bool(INTEL) or bool(AMD)
+
+
+def pause_nvml():
+    """Close NVML so no /dev/nvidia* stays open, remembering that it was on purpose."""
+    global NVML, NVML_READY, NVML_PAUSED
+    if NVML_READY:
+        NVML.stop()
+    NVML = Nvml()
+    NVML_READY = False
+    NVML_PAUSED = True
 
 
 discover_hardware()
@@ -507,18 +684,51 @@ def throttle_rate(card, previous_card):
     return out
 
 
+def nvidia_cards(previous, now):
+    """The NVIDIA cards for this tick, asking NVML only when that cannot wake one."""
+    global LAST_DRIVER
+    prior = [c for c in ((previous or {}).get('cards') or []) if c.get('vendor') == 'nvidia']
+    power = power_state()
+    if power['mode'] == 'asleep':
+        DOZE.asleep()
+        pause_nvml()
+        return [asleep_card(prior[i] if i < len(prior) else None)
+                for i in range(power['count'])]
+    managed = power['mode'] == 'awake'
+    if managed:
+        if DOZE.awake(now, power['delayS']) == 'wait':
+            if prior:
+                # Released and waiting for it to suspend: say what we last knew.
+                return [dict(c, dozing=True) for c in prior]
+            DOZE.unmanaged()  # nothing to show, so look
+    else:
+        DOZE.unmanaged()
+    if NVML_PAUSED:
+        open_nvml()
+    cards = []
+    if NVML_READY:
+        LAST_DRIVER = NVML.driver()
+        idle = True
+        for handle in NVML.handles:
+            card = NVML.sample(handle)
+            cards.append(card)
+            if card.get('busyPct') != 0 or NVML.processes(handle):
+                idle = False
+        if managed and DOZE.observe(idle, now):
+            pause_nvml()
+    return cards
+
+
 def sample_cards(previous):
     """Every GPU, discrete first: it is the one that runs out and holds work up."""
     previous = previous or {}
     cards = []
     intel_state = {}
 
-    if NVML_READY:
-        for index, handle in enumerate(NVML.handles):
-            card = NVML.sample(handle)
-            card['id'] = 'nvidia:%d' % index
-            card['discrete'] = True
-            cards.append(card)
+    for index, card in enumerate(nvidia_cards(previous, time.monotonic())):
+        card['id'] = 'nvidia:%d' % index
+        card['discrete'] = True
+        cards.append(card)
     for index, path in enumerate(AMD):
         card = amd_sample(path)
         card['id'] = 'amd:%d' % index
@@ -552,7 +762,7 @@ def metrics(previous=None):
     monotonic = time.monotonic()
     # Nothing found last time: the driver may have arrived since. Cheap, and
     # only while the answer is still "no GPU".
-    if not (NVML_READY or INTEL or AMD) and ts - LAST_SCAN > RESCAN_AFTER:
+    if not (NVML_READY or NVML_PAUSED or INTEL or AMD) and ts - LAST_SCAN > RESCAN_AFTER:
         discover_hardware()
     cards, intel_state = sample_cards(previous)
     # A card that answers nothing at all, repeatedly, is a stale handle rather
@@ -580,7 +790,7 @@ def metrics(previous=None):
         'reason': '' if cards else (NVML.reason or 'no GPU found on this machine'),
         'vendor': primary.get('vendor', ''),
         'name': primary.get('name', ''),
-        'driver': NVML.driver() if NVML_READY else '',
+        'driver': LAST_DRIVER,
         'busyPct': primary.get('busyPct'),
         'memUsedPct': primary.get('memUsedPct'),
         'memUsed': primary.get('memUsed'),
@@ -599,6 +809,10 @@ def metrics(previous=None):
         'throttleReasons': primary.get('throttleReasons', []),
         'throttleActive': primary.get('throttleActive', []),
         'throttleRate': primary.get('throttleRate', {}),
+        # Suspended (the collector is not asking it anything), or released and
+        # waiting for it to suspend. Both are on purpose, see Doze.
+        'asleep': bool(primary.get('asleep')),
+        'dozing': bool(primary.get('dozing')),
         'primaryId': primary.get('id', ''),
         'cards': cards,
         'intelState': intel_state,

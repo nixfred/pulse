@@ -16,6 +16,27 @@ here, and is tagged `vX.Y.Z`: a fix bumps the patch, a new capability the minor.
   split is kept as `vramTotal/vramUsed/gttTotal/gttUsed` with
   `memUnified: true`. Discrete cards and unreadable tables keep the VRAM-only
   reading. Tests: `tests/test_gpu_amd_memory.py`.
+- **GPU Pulse no longer keeps a hybrid laptop's NVIDIA card awake** (#11,
+  reported by diogochaves). The collector opened NVML once and kept
+  `/dev/nvidiactl` and `/dev/nvidia0` open, then queried the card every three
+  seconds, which is enough to stop runtime power management from ever
+  suspending it. It now reads the card's `power/runtime_status` from sysfs first
+  (reading it does not wake the card) and asks NVML nothing while it is
+  `suspended` or `suspending`, with NVML closed. The panel shows the card as
+  Asleep, with busy 0% and every other reading a dash rather than an invented
+  number. When the card is awake but has been idle for twelve seconds with no
+  process on it, the collector closes NVML and waits for it to suspend; if it
+  does not within 30 seconds (or three times the driver's autosuspend delay,
+  when it reports one), something else is holding it up, sampling resumes and the
+  next attempt waits five minutes, doubling up to an hour. A card that is
+  waking, busy or holding a process is sampled every tick as before.
+- Cards with runtime power management off (`power/control` = `on`, the usual
+  desktop setup), cards not bound to the `nvidia` driver (vfio-pci, nouveau)
+  and machines with no NVIDIA PCI function are unchanged.
+- Known limits: with several NVIDIA cards the policy applies to the group, so
+  the cards are left alone only when all of them are suspended; and on a card
+  that is awake and idle, a job that starts is noticed within about
+  `IDLE_AFTER`/`SETTLE` seconds instead of three.
 
 ## 1.3.5 - 2026-10-04
 
