@@ -370,6 +370,23 @@ def intel_sample(card, previous):
     }, state
 
 
+def amd_is_apu(device):
+    """True when amdgpu's gpu_metrics table is an APU layout.
+
+    The 4-byte header is {u16 structure_size, u8 format_revision, u8
+    content_revision}. Format 1 is the discrete-card table; 2 and 3 are the
+    APU tables (kgd_pp_interface.h). ant's Strix Halo reads 3.0, vic's iGPU
+    2.1. An unreadable table answers False, which keeps the old VRAM-only
+    reading rather than inventing a bigger budget.
+    """
+    try:
+        with open(os.path.join(device, 'gpu_metrics'), 'rb') as stream:
+            header = stream.read(4)
+    except OSError:
+        return False
+    return len(header) == 4 and header[2] >= 2
+
+
 def amd_sample(card):
     """amdgpu's documented sysfs ABI.
 
@@ -387,6 +404,21 @@ def amd_sample(card):
         power = None if raw is None else round(raw / 1000000.0, 2)
     total = read_int(os.path.join(device, 'mem_info_vram_total'))
     used = read_int(os.path.join(device, 'mem_info_vram_used'))
+    vram_total, vram_used = total, used
+    gtt_total = gtt_used = None
+    unified = amd_is_apu(device)
+    if unified:
+        # An APU's "VRAM" is only the BIOS carve-out (512 MiB on vic, 2 GiB on
+        # ant's Strix Halo). Past it the driver keeps allocating from GTT, which
+        # is system RAM the GPU maps, so a model that fills the carve-out is
+        # nowhere near the wall. Verified 2026-10-31 on ant: Ollama held the
+        # 2 GiB carve-out at 96% with 13 of 30 GiB of GTT used, and Pulse sat
+        # on "VRAM FULL" for good. The budget that actually refuses the next
+        # load is carve-out plus GTT, so that is what is reported.
+        gtt_total = read_int(os.path.join(device, 'mem_info_gtt_total'))
+        gtt_used = read_int(os.path.join(device, 'mem_info_gtt_used'))
+        if None not in (total, used, gtt_total, gtt_used):
+            total, used = total + gtt_total, used + gtt_used
     return {
         'vendor': 'amd',
         'name': read_text(os.path.join(device, 'product_name')) or 'AMD graphics',
@@ -398,6 +430,9 @@ def amd_sample(card):
         # module promises never to do.
         'memUsedPct': (None if not total or used is None
                        else round(used / float(total) * 100.0, 1)),
+        'memUnified': unified,
+        'vramTotal': vram_total, 'vramUsed': vram_used,
+        'gttTotal': gtt_total, 'gttUsed': gtt_used,
         'tempC': temp,
         'powerW': power,
         'powerLimitW': None,
@@ -550,6 +585,7 @@ def metrics(previous=None):
         'memUsedPct': primary.get('memUsedPct'),
         'memUsed': primary.get('memUsed'),
         'memTotal': primary.get('memTotal'),
+        'memUnified': bool(primary.get('memUnified')),
         'tempC': primary.get('tempC'),
         'powerW': primary.get('powerW'),
         'powerLimitW': primary.get('powerLimitW'),

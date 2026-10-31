@@ -3,6 +3,20 @@
 The version lives in `manifest.json`. Every release bumps it, adds an entry
 here, and is tagged `vX.Y.Z`: a fix bumps the patch, a new capability the minor.
 
+## Unreleased
+
+### Fixed
+- **An AMD APU no longer reads "VRAM FULL" while most of its memory is free.**
+  On an integrated Radeon, `mem_info_vram_*` is only the BIOS carve-out (512 MiB
+  to a few GiB). The driver keeps allocating from GTT, system RAM the GPU maps,
+  well past that point. On a Strix Halo running Ollama the carve-out sat at 96%
+  with 13 of 30 GiB of GTT in use, so the bar locked onto "GPU · VRAM FULL" and
+  stayed there. When amdgpu's `gpu_metrics` header says APU (format revision 2
+  or 3; discrete cards report 1), video memory is now carve-out plus GTT. The
+  split is kept as `vramTotal/vramUsed/gttTotal/gttUsed` with
+  `memUnified: true`. Discrete cards and unreadable tables keep the VRAM-only
+  reading. Tests: `tests/test_gpu_amd_memory.py`.
+
 ## 1.3.5 - 2026-10-04
 
 ### Fixed
