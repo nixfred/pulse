@@ -4,6 +4,7 @@ import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
+import "CpuModel.js" as Ramp
 import "GpuModel.js" as Model
 import "Constraints.js" as Constraints
 
@@ -50,18 +51,18 @@ Item {
     readonly property string helper: decodeURIComponent(String(Qt.resolvedUrl('../collectors/gpu_pulse.py')).replace(/^file:\/\//,''))
     property var gpu: ({})
     property string version: ''
-    property string palette: ''
+    property string themeColors: ''
     readonly property color ink: Commons.Color.popups.text
     readonly property color inkDim: Util.alpha(ink, 0.66)
     readonly property color card: Util.alpha(ink, 0.05)
     readonly property color cardEdge: Util.alpha(ink, 0.15)
     readonly property color rule: Util.alpha(ink, 0.14)
-    readonly property var rampStops: Model.rampStops(palette)
-    readonly property color heat: Model.heatColor(palette, rampStops)
+    readonly property var rampStops: Ramp.rampStops(root.themeColors)
+    readonly property color heat: Ramp.heatColor(root.themeColors, root.rampStops)
     // VRAM keeps a colour of its own everywhere it appears, because it is a
     // different question from "is it working" and the two must not be read as
     // one number.
-    readonly property color memTint: root.stale ? Commons.Color.muted : Model.ramp(root.gpu.memUsedPct, rampStops)
+    readonly property color memTint: root.stale ? Commons.Color.muted : Ramp.ramp(100 - Ramp.clamp(root.gpu.memUsedPct, 0, 100), root.rampStops)
     // The chip's memory band stays on the ramp: it is a gauge, and a card that
     // is nearly full should go red. A trace on a chart is not a gauge, and
     // tinting it by its own value put the VRAM line and the temperature line in
@@ -79,7 +80,7 @@ Item {
     property real now: Date.now()/1000
     readonly property bool stale: !gpu.ts || now-gpu.ts > 15
     readonly property int mode: Model.clamp(setting('displayMode',0),0,3)
-    readonly property color tint: stale ? Commons.Color.muted : gpu.asleep ? Util.alpha(ink, 0.55) : Model.ramp(gpu.busyPct, rampStops)
+    readonly property color tint: stale ? Commons.Color.muted : gpu.asleep ? Util.alpha(ink, 0.55) : Ramp.ramp(100 - Ramp.clamp(gpu.busyPct, 0, 100), root.rampStops)
     readonly property var cards: gpu.cards || []
     readonly property var primaryCard: {
         for (var i = 0; i < cards.length; i++) if (cards[i].id === gpu.primaryId) return cards[i]
@@ -141,8 +142,8 @@ Item {
         path:Quickshell.env('HOME')+'/.local/state/omarchy/current/theme/colors.toml'
         watchChanges:true; printErrors:false
         onFileChanged:reload()
-        onLoaded:{root.palette=text()}
-        onLoadFailed:{root.palette=''}
+        onLoaded:{root.themeColors=text()}
+        onLoadFailed:{root.themeColors=''}
     }
     readonly property string themeSignature: String(Commons.Color.background)+String(Commons.Color.foreground)+String(Commons.Color.accent)+String(Commons.Color.urgent)
     onThemeSignatureChanged: paletteFile.reload()

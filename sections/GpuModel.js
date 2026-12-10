@@ -9,9 +9,9 @@
 // graphics live here: what the four readouts say, and how a GPU's units read.
 .import "CpuModel.js" as Shared
 
-var clamp = Shared.clamp
-var rampStops = Shared.rampStops
-var heatColor = Shared.heatColor
+function clamp(v, lo, hi) { return Shared.clamp(v, lo, hi) }
+function rampStops(raw) { return Shared.rampStops(raw) }
+function heatColor(raw, stops) { return Shared.heatColor(raw, stops) }
 
 // Colour follows pressure, not headroom: a GPU at 5% busy is comfortable and a
 // GPU at 95% is the constraint, which is the opposite direction to the memory
