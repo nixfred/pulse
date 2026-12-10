@@ -95,6 +95,8 @@ Item {
     property int range: 3600
     property bool chooseMode: false
     property string actionStatus: ''
+    onActionStatusChanged: if (actionStatus !== '') actionStatusExpiry.restart()
+    Timer { id: actionStatusExpiry; interval: 8000; onTriggered: root.actionStatus = '' }
     property real now: Date.now()/1000
     readonly property bool stale: !disk.ts || now-disk.ts > 15
     readonly property int mode: Model.clamp(setting('displayMode',0),0,5)
@@ -275,6 +277,8 @@ Item {
     // The bar-readout chooser, rendered by the merged Settings page.
     readonly property int modeCount: 6
     readonly property string modeHint: 'Choose what lives beside the chip. One decimal.'
+    function modeTitle(index) { return (index+1)+'.  '+Model.modeName(index) }
+    function modeReading(index) { return Model.readout(root.disk,index,root.mountpoint)+(index===4?'  '+Model.modeTag(root.disk,4):'') }
     function modeLabel(index) { return (index+1)+'.  '+Model.modeName(index)+'   ·   '+Model.readout(root.disk,index,root.mountpoint)+(index===4?'  '+Model.modeTag(root.disk,4):'') }
     // What is holding this domain back, ranked worst first. The severity
     // scale is shared across all four domains, so the bar icon and the

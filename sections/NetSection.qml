@@ -68,6 +68,9 @@ Item {
     property int usageRange: 86400
     property bool chooseMode: false
     property string actionStatus: ''
+    onActionStatusChanged: if (actionStatus !== '') actionStatusExpiry.restart()
+    Timer { id: actionStatusExpiry; interval: 8000; onTriggered: root.actionStatus = '' }
+    readonly property bool typingInput: root.opened && root.tab === 1 && root.passwordSsid !== ''
     property real now: Date.now()/1000
     readonly property bool stale: !net.ts || now-net.ts > 12
     readonly property int mode: Model.clamp(setting('displayMode',0),0,4)
@@ -96,9 +99,16 @@ Item {
         var reg = bar && bar.shell ? bar.shell.pluginRegistry : null
         return reg && reg.installedPlugins ? (reg.installedPlugins[root.moduleName] || null) : null
     }
-    readonly property string version: pluginManifest && pluginManifest.version ? String(pluginManifest.version) : '1.4.0'
-    readonly property string repoUrl: pluginManifest && pluginManifest.repository ? String(pluginManifest.repository) : 'https://github.com/nixfred/omanet.plugin.omarchy'
-    readonly property string siteUrl: pluginManifest && pluginManifest.homepage ? String(pluginManifest.homepage) : 'https://nixfred.com'
+    property var fileManifest: ({})
+    FileView {
+        id: manifestFile
+        path: String(Qt.resolvedUrl('../manifest.json')).replace(/^file:\/\//, '')
+        printErrors: false
+        onLoaded: { try { var m = JSON.parse(text()); if (m && typeof m === 'object') root.fileManifest = m } catch (e) {} }
+    }
+    readonly property string version: pluginManifest && pluginManifest.version ? String(pluginManifest.version) : fileManifest.version ? String(fileManifest.version) : ''
+    readonly property string repoUrl: pluginManifest && pluginManifest.repository ? String(pluginManifest.repository) : fileManifest.repository ? String(fileManifest.repository) : 'https://github.com/nixfred/pulse'
+    readonly property string siteUrl: pluginManifest && pluginManifest.homepage ? String(pluginManifest.homepage) : fileManifest.homepage ? String(fileManifest.homepage) : 'https://nixfred.com'
 
     // ---- Theme surfaces. The dashboard follows the Omarchy theme: the popup
     // roles for background and text, the accent for anything interactive, and
@@ -255,7 +265,7 @@ Item {
         return JSON.stringify({version:version,opened:opened,mode:mode,readout:Model.readout(net,mode),tint:String(tint),stale:stale,online:!!net.online,health:health,iface:iface.name||'',kind:chipKind,ssid:wifi.ssid||'',rx:(net.rates||{}).rx||0,tx:(net.rates||{}).tx||0,latency:ping.internet,samples:chart.count||0,tab:tab,chooseMode:chooseMode,networks:wifiRows.length,interfaces:(net.interfaces||[]).length,talkers:rows.length,wifiAction:wifiKind,action:actionStatus,usageRange:usageRange,usedRx:usageChart.totalRx||0,usedTx:usageChart.totalTx||0,usedFor:usageChart.recorded||0})
     }
     onOpenedChanged: { if(opened){ snapshotFile.reload(); historyFile.reload(); usageFile.reload() } syncScanner() }
-    onTabChanged: { page=0; wifiPage=0; syncScanner(); if(panel && scroller) scroller.contentY=0 }
+    onTabChanged: { page=0; wifiPage=0; syncScanner(); if(host && host.resetScroll) host.resetScroll() }
     onChooseModeChanged: syncScanner()
     onWifiDeviceChanged: syncScanner()
     Component.onDestruction: if(scanDevice) scanDevice.scannerEnabled=false
@@ -337,7 +347,22 @@ Item {
     // The bar-readout chooser, rendered by the merged Settings page.
     readonly property int modeCount: 5
     readonly property string modeHint: 'Choose what lives beside the chip.'
+    function modeTitle(index) { return (index+1)+'.  '+Model.modeName(index) }
+    function modeReading(index) { return Model.readout(root.net,index) }
     function modeLabel(index) { return (index+1)+'.  '+Model.modeName(index)+'   ·   '+Model.readout(root.net,index) }
+    // Demand-driven socket & process scanning: only run `ss` + `/proc` + `hyprctl`
+    // while Talkers or Network lab is open, matching the other four domains.
+    readonly property bool wantsProcesses: root.opened && (root.tab === 3 || root.tab === 5)
+    FileView { id: wantFile; path: root.stateDir + '/want-processes'; printErrors: false }
+    function markProcessesWanted() { wantFile.setText(String(Date.now())) }
+    onWantsProcessesChanged: if (root.wantsProcesses) root.markProcessesWanted()
+    Timer {
+        interval: 10000
+        repeat: true
+        running: root.wantsProcesses
+        triggeredOnStart: true
+        onTriggered: root.markProcessesWanted()
+    }
     // What is holding this domain back, ranked worst first. The severity
     // scale is shared across all four domains, so the bar icon and the
     // Constraints page agree on which one is actually the bottleneck.
@@ -533,7 +558,7 @@ Item {
                     Item{width:parent.width;height:32
                         Heading{anchors.left:parent.left;anchors.verticalCenter:parent.verticalCenter;text:'RADIO';font.pixelSize:13}
                         Row{anchors.right:parent.right;anchors.verticalCenter:parent.verticalCenter;spacing:8
-                            Action{text:Networking.wifiEnabled?'Wi-Fi on':'Wi-Fi off';selected:Networking.wifiEnabled;enabled:root.nmAvailable&&!!root.wifiDevice;implicitHeight:30;onClicked:{Networking.wifiEnabled=!Networking.wifiEnabled;root.actionStatus=Networking.wifiEnabled?'Turning the radio off…':'Turning the radio on…'}}
+                            Action{text:Networking.wifiEnabled?'Wi-Fi on':'Wi-Fi off';selected:Networking.wifiEnabled;enabled:root.nmAvailable&&!!root.wifiDevice;implicitHeight:30;onClicked:{var turningOn=!Networking.wifiEnabled;Networking.wifiEnabled=turningOn;root.actionStatus=turningOn?'Turning the radio on…':'Turning the radio off…'}}
                             Action{text:'Rescan';enabled:!!root.wifiDevice&&Networking.wifiEnabled;implicitHeight:30;onClicked:root.runAction('rescan',[],'Scanning for nearby networks…')}
                             Action{text:'Share QR';enabled:Model.isWifi(root.net);implicitHeight:30;onClicked:root.summon('omarchy.wifiqr',{iface:root.iface.name,ssid:root.wifi.ssid})}
                         }
@@ -541,7 +566,7 @@ Item {
                     Rectangle{visible:!root.wifiDevice;width:parent.width;height:visible?70:0;radius:12;color:root.surface;border.color:root.hairline
                         Label{anchors.centerIn:parent;text:root.nmAvailable?'No Wi-Fi radio is known to NetworkManager on this machine.':'NetworkManager is not available; Wi-Fi controls are inert.'}
                     }
-                    Rectangle {visible:Model.isWifi(root.net);width:parent.width;height:visible?196:0;radius:16;border.color:Qt.alpha(root.tint,0.45)
+                    Rectangle {visible:Model.isWifi(root.net);width:parent.width;height:visible?208:0;radius:16;border.color:Qt.alpha(root.tint,0.45)
                         gradient:Gradient {GradientStop{position:0;color:Qt.alpha(root.tint,0.10)}GradientStop{position:1;color:root.surface}}
                         Column{anchors.fill:parent;anchors.margins:14;spacing:10
                             Row{width:parent.width
@@ -552,9 +577,9 @@ Item {
                                 Label{text:'connected '+Model.ago(root.wifi.connectedSeconds);width:260;horizontalAlignment:Text.AlignRight;color:root.panelText}
                             }
                             Grid{width:parent.width;columns:3;spacing:10
-                                Stat{width:(parent.width-20)/3;height:62;label:'SIGNAL';value:Model.dbm(root.wifi.signal)+'  ·  '+Model.whole(root.wifi.quality);hint:'average '+Model.dbm(root.wifi.signalAvg)+' · tx power '+(Model.has(root.wifi.txPower)?root.wifi.txPower+' dBm':'—')}
-                                Stat{width:(parent.width-20)/3;height:62;label:'CHANNEL';value:(root.wifi.channel?'CH '+root.wifi.channel:'—')+'  ·  '+(root.wifi.band||'');hint:(root.wifi.width?root.wifi.width+' MHz wide':'')+(root.wifi.freq?' · '+root.wifi.freq+' MHz':'')}
-                                Stat{width:(parent.width-20)/3;height:62;label:'LINK RATE';value:'↑ '+Model.mbit(root.wifi.txBitrate);hint:'↓ '+Model.mbit(root.wifi.rxBitrate)+' · '+(root.wifi.txMode||'')}
+                                Stat{width:(parent.width-20)/3;height:74;label:'SIGNAL';value:Model.dbm(root.wifi.signal)+'  ·  '+Model.whole(root.wifi.quality);hint:'average '+Model.dbm(root.wifi.signalAvg)+' · tx power '+(Model.has(root.wifi.txPower)?root.wifi.txPower+' dBm':'—')}
+                                Stat{width:(parent.width-20)/3;height:74;label:'CHANNEL';value:(root.wifi.channel?'CH '+root.wifi.channel:'—')+'  ·  '+(root.wifi.band||'');hint:(root.wifi.width?root.wifi.width+' MHz wide':'')+(root.wifi.freq?' · '+root.wifi.freq+' MHz':'')}
+                                Stat{width:(parent.width-20)/3;height:74;label:'LINK RATE';value:'↑ '+Model.mbit(root.wifi.txBitrate);hint:'↓ '+Model.mbit(root.wifi.rxBitrate)+' · '+(root.wifi.txMode||'')}
                             }
                             Label{text:'Retries '+Model.count(root.wifi.retries)+'  ·  failed '+Model.count(root.wifi.failed)+'  ·  beacon loss '+Model.count(root.wifi.beaconLoss)+'  ·  ↓ '+Model.size(root.wifi.rxBytes)+' ↑ '+Model.size(root.wifi.txBytes)+' on this association';font.pixelSize:10}
                         }
@@ -843,8 +868,7 @@ Item {
                     Rectangle{width:parent.width;height:aboutCol.implicitHeight+28;radius:14;color:root.surfaceRaised;border.color:root.cardBorder
                         Column{id:aboutCol;anchors.fill:parent;anchors.margins:14;spacing:12
                             Row{width:parent.width;spacing:14
-                                NetChip{width:64;height:64;body:root.surfaceRaised;kind:root.chipKind;level:root.health/100;activity:root.activity;tint:root.tint
-                                    animate:root.opened&&root.tab===6&&!root.stale&&root.setting('animated',true)}
+                                NetChip{width:64;height:64;body:root.surfaceRaised;kind:root.chipKind;level:root.health/100;activity:root.activity;tint:root.tint;stops:root.rampStops;animate:false}
                                 Column{anchors.verticalCenter:parent.verticalCenter;spacing:5
                                     Heading{text:'Net Pulse';font.pixelSize:20;font.letterSpacing:2}
                                     Label{text:'Version '+root.version+'   ·   MIT licence   ·   Fred Nix';font.pixelSize:11}

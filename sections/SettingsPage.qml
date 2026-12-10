@@ -1,5 +1,4 @@
 import QtQuick
-import Quickshell
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
@@ -172,11 +171,12 @@ Item {
                 required property var modelData
                 required property int index
                 readonly property string key: host.domainKeys[index]
+                readonly property bool isBarOwner: host.barDomain === modelData
                 width: (column.width - 10) / 2
                 height: inner.implicitHeight + 24   // 12px margins, both sides
                 radius: 14
                 color: root.card
-                border.color: root.cardEdge
+                border.color: block.isBarOwner ? Qt.alpha(modelData.tint, 0.45) : root.cardEdge
 
                 Column {
                     id: inner
@@ -187,6 +187,11 @@ Item {
                     Row {
                         width: parent.width
                         spacing: 8
+                        Rectangle {
+                            width: 7; height: 7; radius: 4
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: block.modelData.stale ? Commons.Color.urgent : block.modelData.tint
+                        }
                         Heading {
                             text: block.modelData.sectionTitle.toUpperCase()
                             font.letterSpacing: 1.5

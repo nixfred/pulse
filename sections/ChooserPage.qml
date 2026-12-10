@@ -1,5 +1,4 @@
 import QtQuick
-import Quickshell
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
@@ -39,11 +38,12 @@ Item {
         property bool selected: false
         property color accent: root.ink
         signal clicked()
-        implicitHeight: 36
+        implicitHeight: 33
         radius: 9
         color: act.selected ? Qt.alpha(accent, Style.selectedFillAlpha) : area.containsMouse ? Style.hoverFill : Style.normalFill
         border.color: act.selected ? accent : area.containsMouse ? Style.hoverBorderColor : Style.normalBorderColor
         Behavior on color { ColorAnimation { duration: 120 } }
+        Behavior on border.color { ColorAnimation { duration: 120 } }
         Text {
             anchors.verticalCenter: parent.verticalCenter
             x: 14
@@ -151,7 +151,8 @@ Item {
                         // different readout of the same domain repins rather
                         // than silently changing what auto would have shown.
                             selected: host.barSource === group.key && group.modelData.mode === index
-                            text: group.modelData.modeLabel(index)
+                            text: group.modelData.modeTitle ? group.modelData.modeTitle(index) : group.modelData.modeLabel(index)
+                            trailing: group.modelData.modeReading ? group.modelData.modeReading(index) : ''
                             onClicked: host.pinBar(group.key, index)
                         }
                     }

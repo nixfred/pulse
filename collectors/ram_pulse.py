@@ -13,6 +13,7 @@ import sqlite3
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 
 _state_home = os.environ.get('XDG_STATE_HOME', '')
@@ -308,12 +309,19 @@ def metrics(previous=None):
     psi = {}
     for line in read('/proc/pressure/memory').splitlines():
         parts = line.split()
-        psi[parts[0]] = {k: float(v) for k, v in (s.split('=') for s in parts[1:])}
+        if len(parts) >= 2:
+            try:
+                psi[parts[0]] = {k: float(v) for k, v in (s.split('=', 1) for s in parts[1:] if '=' in s)}
+            except ValueError:
+                pass
     vm = {}
     for line in read('/proc/vmstat').splitlines():
-        k, v = line.split()
-        if k in ('pswpin', 'pswpout', 'pgmajfault'):
-            vm[k] = int(v)
+        parts = line.split()
+        if len(parts) >= 2 and parts[0] in ('pswpin', 'pswpout', 'pgmajfault'):
+            try:
+                vm[parts[0]] = int(parts[1])
+            except ValueError:
+                pass
     ts = time.time()
     elapsed = ts - previous['ts'] if previous else 0
     rates = {k: max(0, vm.get(k, 0) - previous.get('vm', {}).get(k, vm.get(k, 0))) / elapsed if elapsed > 0 else 0 for k in ('pswpin', 'pswpout', 'pgmajfault')}
@@ -524,8 +532,13 @@ def daemon():
             # Still worth surfacing: the reader chose that layout or did not.
             errors['state'] = '; '.join(n + ' ' + unsafe[n] for n in warned)
             print('RAM Pulse state: ' + errors['state'], flush=True)
+        stop = threading.Event()
+        def _stop(_sig, _frame):
+            stop.set()
+        signal.signal(signal.SIGTERM, _stop)
+        signal.signal(signal.SIGINT, _stop)
         try:
-            while True:
+            while not stop.is_set():
                 start = time.monotonic()
                 try:
                     m = metrics(previous)
@@ -563,7 +576,7 @@ def daemon():
                     previous = m
                 except (OSError, sqlite3.Error, RuntimeError, ValueError) as e:
                     print(f'RAM Pulse: {type(e).__name__}: {e}', flush=True)
-                time.sleep(max(0.2, 3-(time.monotonic()-start)))
+                stop.wait(max(0.2, 3-(time.monotonic()-start)))
         finally:
             if db is not None:
                 db.close()

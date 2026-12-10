@@ -1,9 +1,7 @@
 import QtQuick
-import Quickshell
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
-import "Constraints.js" as C
 
 // Where this machine is actually weak.
 //
@@ -119,6 +117,63 @@ Item {
                                    : 'The bar icon is pinned to ' + (host.barDomain ? host.barDomain.sectionTitle : host.barSource)
                                      + ', so it will not move. Right-click the icon to put it back on auto.'
             }
+            // Five-domain comparative severity strip: click any chip to jump straight in.
+            Row {
+                width: parent.width
+                spacing: 8
+                Repeater {
+                    model: root.ranked
+                    Rectangle {
+                        id: stripItem
+                        required property var modelData
+                        required property int index
+                        readonly property bool hot: stripHover.hovered
+                        width: (column.width - 8 * Math.max(0, root.ranked.length - 1)) / Math.max(1, root.ranked.length)
+                        height: 28
+                        radius: 8
+                        color: stripItem.hot ? Qt.alpha(modelData.tint, 0.14) : root.card
+                        border.color: stripItem.index === 0 ? Qt.alpha(modelData.tint, 0.55)
+                                    : stripItem.hot ? Qt.alpha(modelData.tint, 0.45) : root.cardEdge
+                        Behavior on color { ColorAnimation { duration: 120 } }
+                        HoverHandler { id: stripHover }
+                        Rectangle {
+                            anchors.left: parent.left
+                            anchors.bottom: parent.bottom
+                            anchors.leftMargin: 6
+                            anchors.bottomMargin: 3
+                            width: (parent.width - 12) * Math.max(0.03, Math.min(1, Number(stripItem.modelData.concern) || 0))
+                            height: 2
+                            radius: 1
+                            color: root.severityColor(stripItem.modelData.concern)
+                        }
+                        Text {
+                            anchors.left: parent.left; anchors.leftMargin: 8
+                            anchors.verticalCenter: parent.verticalCenter; anchors.verticalCenterOffset: -1
+                            text: '#' + (stripItem.index + 1) + ' ' + stripItem.modelData.sectionTitle.toUpperCase()
+                            color: stripItem.modelData.tint
+                            font.pixelSize: 10
+                            font.bold: true
+                            font.letterSpacing: 0.8
+                            textFormat: Text.PlainText
+                        }
+                        Text {
+                            anchors.right: parent.right; anchors.rightMargin: 8
+                            anchors.verticalCenter: parent.verticalCenter; anchors.verticalCenterOffset: -1
+                            text: Math.round((Number(stripItem.modelData.concern) || 0) * 100) + '%'
+                            color: root.severityColor(stripItem.modelData.concern)
+                            font.family: Style.font.family
+                            font.pixelSize: 10
+                            font.bold: true
+                            textFormat: Text.PlainText
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: host.showPage(host.domainKeys[host.domains.indexOf(stripItem.modelData)])
+                        }
+                    }
+                }
+            }
         }
 
         // Two columns of domains. Stacked, five blocks needed 1042 px of a
@@ -134,12 +189,19 @@ Item {
                 id: block
                 required property var modelData
                 required property int index
+                readonly property bool hovered: blockHover.hovered
                 width: (column.width - 10) / 2
                 height: inner.implicitHeight + 24
                 radius: 14
-                color: root.card
-                border.color: block.index === 0 ? Qt.alpha(modelData.tint, 0.6) : root.cardEdge
+                gradient: Gradient {
+                    orientation: Gradient.Horizontal
+                    GradientStop { position: 0; color: block.index === 0 ? Qt.alpha(modelData.tint, block.hovered ? 0.14 : 0.09) : block.hovered ? Qt.alpha(modelData.tint, 0.08) : root.card }
+                    GradientStop { position: 1; color: root.card }
+                }
+                border.color: block.index === 0 ? Qt.alpha(modelData.tint, block.hovered ? 0.85 : 0.6) : block.hovered ? Qt.alpha(modelData.tint, 0.45) : root.cardEdge
                 border.width: block.index === 0 ? 2 : 1
+                Behavior on border.color { ColorAnimation { duration: 140 } }
+                HoverHandler { id: blockHover }
 
                 Column {
                     id: inner

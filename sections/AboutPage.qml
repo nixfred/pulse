@@ -22,10 +22,10 @@ Item {
     readonly property string siteUrl: 'https://nixfred.com'
 
     readonly property var upstream: [
-        {name: 'CPU Pulse',  repo: 'https://github.com/nixfred/omacpu',                 unit: 'cpu-pulse.service'},
-        {name: 'RAM Pulse',  repo: 'https://github.com/nixfred/ram.plugin.omarchy',     unit: 'ram-pulse.service'},
-        {name: 'Disk Pulse', repo: 'https://github.com/nixfred/disk.pulse',             unit: 'disk-pulse.service'},
-        {name: 'Net Pulse',  repo: 'https://github.com/nixfred/omanet.plugin.omarchy',  unit: 'net-pulse.service'}
+        {key: 'cpu',  name: 'CPU Pulse',  repo: 'https://github.com/nixfred/omacpu',                 unit: 'cpu-pulse.service'},
+        {key: 'ram',  name: 'RAM Pulse',  repo: 'https://github.com/nixfred/ram.plugin.omarchy',     unit: 'ram-pulse.service'},
+        {key: 'disk', name: 'Disk Pulse', repo: 'https://github.com/nixfred/disk.pulse',             unit: 'disk-pulse.service'},
+        {key: 'net',  name: 'Net Pulse',  repo: 'https://github.com/nixfred/omanet.plugin.omarchy',  unit: 'net-pulse.service'}
     ]
 
     // Detached, and the panel closes first — the same thing the ported sections
@@ -96,7 +96,7 @@ Item {
             Label {
                 width: parent.width
                 wrapMode: Text.WordWrap
-                text: 'One widget for the five readings that tell you what a machine is doing: how hard it is thinking, how much it can still remember, how much room it has left, and whether it can reach anything. Four plugins used to do this from four bar entries. This is those four, whole, behind one chip row.'
+                text: 'One widget for the five readings that tell you what a machine is doing: how hard it is thinking, how much it can still remember, how much room it has left, whether it can reach anything, and how hard the GPU is working. Four plugins used to do this from four bar entries. Pulse merges those four and adds GPU behind one auto-switching icon.'
             }
         }
 
@@ -220,10 +220,16 @@ Item {
                 model: root.upstream
                 Row {
                     required property var modelData
+                    readonly property var dom: host.sectionFor(modelData.key)
                     spacing: 8
-                    Label { text: '·'; font.pixelSize: 11 }
+                    Rectangle {
+                        width: 7; height: 7; radius: 4
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: dom ? (dom.stale ? Commons.Color.urgent : dom.tint) : root.inkDim
+                    }
                     Label { text: modelData.name; color: root.ink; font.pixelSize: 11; width: 90 }
-                    Label { text: modelData.unit; font.pixelSize: 11; width: 130 }
+                    Label { text: modelData.unit; font.pixelSize: 11; width: 136 }
+                    Label { text: dom && !dom.stale ? 'live' : 'offline'; color: dom && !dom.stale ? dom.tint : Commons.Color.urgent; font.pixelSize: 10; font.bold: true; width: 46 }
                     Link {
                         text: modelData.repo.replace(/^https?:\/\//, '')
                         url: modelData.repo
@@ -232,11 +238,17 @@ Item {
                 }
             }
             Row {
+                readonly property var dom: host.sectionFor('gpu')
                 spacing: 8
-                Label { text: '·'; font.pixelSize: 11 }
+                Rectangle {
+                    width: 7; height: 7; radius: 4
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: dom ? (dom.stale ? Commons.Color.urgent : dom.tint) : root.inkDim
+                }
                 Label { text: 'GPU Pulse'; color: root.ink; font.pixelSize: 11; width: 90 }
-                Label { text: 'gpu-pulse.service'; font.pixelSize: 11; width: 130 }
-                Label { text: 'new here — it never existed as its own plugin'; font.pixelSize: 11 }
+                Label { text: 'gpu-pulse.service'; font.pixelSize: 11; width: 136 }
+                Label { text: dom && !dom.stale ? 'live' : 'offline'; color: dom && !dom.stale ? dom.tint : Commons.Color.urgent; font.pixelSize: 10; font.bold: true; width: 46 }
+                Label { text: 'built directly into Pulse — never a separate plugin'; font.pixelSize: 11 }
             }
         }
 
@@ -244,7 +256,7 @@ Item {
             width: parent.width
             wrapMode: Text.WordWrap
             font.pixelSize: 10
-            text: 'The four collectors were left as they were. They keep their own units, their own state directories and their own history files, so the merge cost no recorded history and any one of them can still be debugged on its own.'
+            text: 'All five collectors keep their own user units, their own state directories and their own history files, so upgrades cost no recorded history and any one of them can still be debugged on its own.'
         }
     }
 }

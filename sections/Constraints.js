@@ -120,7 +120,7 @@ var SHORT = {
     smart: 'SMART',
     offline: 'OFFLINE', captive: 'PARTIAL', latency: 'LATENCY',
     loss: 'LOSS', signal: 'SIGNAL', gateway: 'GATEWAY',
-    vram: 'VRAM FULL', powercap: 'POWER CAP', nogpu: 'NO GPU'
+    vram: 'VRAM FULL', powercap: 'POWER CAP', nogpu: 'NO GPU', asleep: 'ASLEEP'
 }
 
 function shortLabel(row) {
@@ -364,6 +364,11 @@ function gpu(g, stale) {
         return [entry('nogpu', 'No GPU detected', '—',
             (g.reason || 'Nothing reported graphics telemetry on this machine') +
             '. The other four domains are unaffected.', 0, true)]
+    }
+    if (g.asleep) {
+        return [entry('asleep', 'Powered down', 'asleep (D3)',
+            'The discrete GPU is suspended to save power. Pulse keeps NVML closed so reading this panel will not wake it.',
+            0, true)]
     }
     var out = []
 

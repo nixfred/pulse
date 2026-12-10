@@ -42,11 +42,11 @@ says what it is and why:
 
 You never choose what to watch. It tells you.
 
-And when you want the detail, all four original dashboards are still there,
+And when you want the detail, all five dashboards are still there,
 whole, behind their own names.
 
 <div align="center">
-<img src="docs/img/overview.png" width="820" alt="Pulse Overview: four cards, one per domain, each with its own chip, readout, verdict and history trace">
+<img src="docs/img/overview.png" width="820" alt="Pulse Overview: five cards, one per domain, each with its own chip, readout, verdict and history trace">
 </div>
 
 Each card is that domain's own chip, its own readout in its own grammar, its own
@@ -57,7 +57,7 @@ verdict, and its own history trace. Clicking one opens that domain in full.
 ## Constraints — the page that only exists because they are together
 
 Separate monitors can each tell you how they are doing. None of them can
-tell you which one is the problem, because none of them can see the other three.
+tell you which one is the problem, because none of them can see the other four.
 
 <div align="center">
 <img src="docs/img/constraints.png" width="820" alt="Constraints page: all four domains ranked worst-first with per-reading severity bars and plain-language explanations">
@@ -128,8 +128,8 @@ that only exists once they share a bar entry: what the icon follows.
 </div>
 
 Settings live in the widget's own `shell.json` entry, namespaced per domain
-(`cpu.displayMode`, `ram.groupByApp`, `disk.mountpoint`, `barSource`), so the
-four no longer compete for the same keys.
+(`cpu.displayMode`, `ram.groupByApp`, `disk.mountpoint`, `gpu.displayMode`, `barSource`), so the
+five no longer compete for the same keys.
 
 ---
 
@@ -163,8 +163,9 @@ Requires [Omarchy](https://omarchy.org) with Quickshell, and `python3`.
 
 Every page fits on one screen. The panel is handed its real content height and
 grows to the room the screen has, the Constraints page shows each domain's top
-readings with the rest one click away, and the chooser lays nineteen readouts
-out in two columns rather than one long list.
+readings with the rest one click away, and the chooser lays all twenty-three readouts
+out in two columns rather than one long list. Use `1`–`9` or `←` / `→` to jump
+between pages and `Esc` to close.
 
 | Page | Height |
 |---|---|

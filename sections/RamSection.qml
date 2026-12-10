@@ -100,6 +100,8 @@ Item {
     property int range: Model.RANGES[0].seconds
     property bool chooseMode: false
     property string actionStatus: ''
+    onActionStatusChanged: if (actionStatus !== '') actionStatusExpiry.restart()
+    Timer { id: actionStatusExpiry; interval: 8000; onTriggered: root.actionStatus = '' }
     property real now: Date.now()/1000
     readonly property bool stale: !mem.ts || now-mem.ts > 15
     readonly property int mode: Model.clamp(setting('displayMode',0),0,3)
@@ -193,6 +195,8 @@ Item {
     // The bar-readout chooser, rendered by the merged Settings page.
     readonly property int modeCount: 4
     readonly property string modeHint: 'Choose what lives beside the chip. One decimal.'
+    function modeTitle(index) { return (index+1)+'.  '+Model.modeName(index) }
+    function modeReading(index) { return Model.readout(root.mem,index) }
     function modeLabel(index) { return (index+1)+'.  '+Model.modeName(index)+'   ·   '+Model.readout(root.mem,index) }
     // What is holding this domain back, ranked worst first. The severity
     // scale is shared across all four domains, so the bar icon and the
@@ -475,7 +479,7 @@ Item {
                         Stat{width:(mainColumn.width-20)/3;height:91;label:'RETENTION';value:'7 days';hint:'aggregate metrics, this machine only'}
                         Stat{width:(mainColumn.width-20)/3;height:91;label:'SAMPLES HELD';value:String(root.chart.count||0);hint:'in the range on screen'}
                     }
-                    Label{width:parent.width;wrapMode:Text.WordWrap;font.pixelSize:11;text:'State lives in '+root.stateDir+' and never leaves this machine. RAM Pulse reads unprivileged kernel counters only: it never terminates a process, purges cache, resets swap or writes a tunable.'}
+                    Label{width:parent.width;wrapMode:Text.WordWrap;font.pixelSize:11;text:'State lives in '+root.stateDir+' and never leaves this machine. RAM Pulse reads unprivileged kernel counters only: Quit sends SIGTERM to a single process only after confirmation, and it never purges cache, resets swap or writes a tunable.'}
                 }
                 PanelSeparator{}
                 Label{width:parent.width;wrapMode:Text.WordWrap;font.pixelSize:10;color:root.stale?root.rampWarn:root.themeSoft;text:Model.recorderStatus(root.actionStatus,root.stale,root.mem.collectorErrors && Object.keys(root.mem.collectorErrors).length,Qt.formatTime(new Date(root.mem.ts*1000),'h:mm:ss AP'))}

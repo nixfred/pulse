@@ -77,6 +77,8 @@ Item {
     property int range: 3600
     property bool chooseMode: false
     property string actionStatus: ''
+    onActionStatusChanged: if (actionStatus !== '') actionStatusExpiry.restart()
+    Timer { id: actionStatusExpiry; interval: 8000; onTriggered: root.actionStatus = '' }
     property real now: Date.now()/1000
     readonly property bool stale: !cpu.ts || now-cpu.ts > 15
     readonly property int mode: Model.clamp(setting('displayMode',0),0,3)
@@ -102,6 +104,7 @@ Item {
     // snapshot or a window title carries can reach the desktop URL handler.
     function openLink(name) {
         if(actionProc.running) return
+        root.close()
         actionStatus='Opening '+name+' in your browser…'
         actionProc.command=['python3',helper,'visit','--link',name]
         actionProc.running=true
@@ -129,15 +132,13 @@ Item {
     // here instead. Theme switches reach Color over IPC rather than through a
     // file watch, so Color changing is the signal to re-read.
     FileView {
-        id:paletteFile; path:Quickshell.env('HOME')+'/.local/state/omarchy/current/theme/colors.toml'; printErrors:false
+        id:paletteFile; path:Quickshell.env('HOME')+'/.local/state/omarchy/current/theme/colors.toml'; watchChanges:true; printErrors:false
+        onFileChanged:reload()
         onLoaded:root.palette=text()
         onLoadFailed:root.palette=''
     }
-    Connections {
-        target:Commons.Color
-        function onBackgroundChanged() {paletteFile.reload()}
-        function onAccentChanged() {paletteFile.reload()}
-    }
+    readonly property string themeSignature: String(Commons.Color.background)+String(Commons.Color.foreground)+String(Commons.Color.accent)+String(Commons.Color.urgent)
+    onThemeSignatureChanged: paletteFile.reload()
     Timer { interval:3000; running:true; repeat:true; onTriggered:{root.now=Date.now()/1000; if(root.stale)snapshotFile.reload()} }
     Process {
         id:actionProc
@@ -157,6 +158,8 @@ Item {
     // The bar-readout chooser, rendered by the merged Settings page.
     readonly property int modeCount: 4
     readonly property string modeHint: 'Choose what lives beside the die. One decimal.'
+    function modeTitle(index) { return (index+1)+'.  '+Model.modeName(index) }
+    function modeReading(index) { return Model.readout(root.cpu,index) }
     function modeLabel(index) { return (index+1)+'.  '+Model.modeName(index)+'   ·   '+Model.readout(root.cpu,index) }
     // What is holding this domain back, ranked worst first. The severity
     // scale is shared across all four domains, so the bar icon and the
@@ -263,7 +266,7 @@ Item {
                     Rectangle {
                         width:parent.width;height:170;radius:16;border.color:Qt.alpha(root.tint,0.45)
                         gradient:Gradient {GradientStop{position:0;color:Qt.alpha(root.tint,0.13)}GradientStop{position:1;color:root.card}}
-                        CpuChip {id:heroChip;x:12;y:5;width:160;height:160;busy:root.cpu.busyPct || 0;cores:root.coreLoads;tint:root.tint;stops:root.rampStops;dieFill:Commons.Color.background;glint:root.ink;animate:root.opened&&root.tab===0&&!root.stale&&root.setting('animated',true)}
+                        CpuChip {id:heroChip;x:12;y:5;width:160;height:160;busy:root.cpu.busyPct || 0;cores:root.coreLoads;tint:root.tint;stops:root.rampStops;dieFill:Commons.Color.popups.background;glint:root.ink;animate:root.opened&&root.tab===0&&!root.stale&&root.setting('animated',true)}
                         Column {x:188;y:20;spacing:6
                             Label{text:'PROCESSOR BUSY';font.pixelSize:11;font.letterSpacing:2}
                             Row {spacing:10
@@ -271,7 +274,7 @@ Item {
                                 Label{text:'%';font.pixelSize:18;anchors.bottom:parent.bottom;anchors.bottomMargin:10}
                             }
                             Label{text:Model.ghz(root.cpu.freq?root.cpu.freq.avg:null)+' average clock  /  '+(root.cpu.threads||0)+' threads on '+(root.cpu.physical||0)+' cores';color:root.inkDim}
-                            Label{text:(root.cpu.model||'Unknown processor')+'  ·  busy = everything except idle and I/O wait';font.pixelSize:10;width:520;elide:Text.ElideRight}
+                            Label{text:(root.cpu.model||'Unknown processor')+'  ·  busy = everything except idle and I/O wait';font.pixelSize:10;width:Math.max(240,root.width-330);elide:Text.ElideRight}
                         }
                         Text {anchors.right:parent.right;anchors.rightMargin:20;anchors.top:parent.top;anchors.topMargin:22;text:Model.temp(root.cpu.temp)+'\npackage';color:Qt.alpha(root.ink,0.5);font.pixelSize:15;horizontalAlignment:Text.AlignRight}
                     }
@@ -381,7 +384,7 @@ Item {
                         }
                     }
                     Column{width:parent.width;spacing:7
-                        Label{width:parent.width;text:(root.cpu.freq?root.cpu.freq.driver+' · '+root.cpu.freq.governor+' governor'+(root.cpu.freq.epp?' · '+root.cpu.freq.epp+' preference':'')+' · turbo '+(root.cpu.freq.turbo===true?'on':root.cpu.freq.turbo===false?'off':'unknown')+' · base '+Model.ghz(root.cpu.freq.base):'Frequency driver unavailable')+'  ·  throttled '+((root.cpu.throttle||{}).package||0)+'× since boot'+(root.cpu.watts!==null&&root.cpu.watts!==undefined?'  ·  '+root.cpu.watts.toFixed(1)+' W package':'');color:Util.alpha(Commons.Color.accent,0.78);font.pixelSize:11;wrapMode:Text.WordWrap}
+                        Label{width:parent.width;text:(root.cpu.freq&&(root.cpu.freq.driver||root.cpu.freq.governor)?(root.cpu.freq.driver||'cpufreq')+' · '+(root.cpu.freq.governor||'default')+' governor'+(root.cpu.freq.epp?' · '+root.cpu.freq.epp+' preference':'')+' · turbo '+(root.cpu.freq.turbo===true?'on':root.cpu.freq.turbo===false?'off':'unknown')+' · base '+Model.ghz(root.cpu.freq.base):'Frequency driver unavailable')+'  ·  throttled '+((root.cpu.throttle||{}).package||0)+'× since boot'+(root.cpu.watts!==null&&root.cpu.watts!==undefined?'  ·  '+root.cpu.watts.toFixed(1)+' W package':'');color:Util.alpha(Commons.Color.accent,0.78);font.pixelSize:11;wrapMode:Text.WordWrap}
                         Label{width:parent.width;text:(root.cpu.sensors||[]).map(function(s){return s.label+' '+Model.temp(s.temp)}).join('  ·  ') || 'No CPU temperature sensors exposed';color:Util.alpha(Commons.Color.accent,0.78);font.pixelSize:11;wrapMode:Text.WordWrap}
                     }
                     Rectangle{width:parent.width;height:152;radius:12;color:Util.alpha(Commons.Color.accent,0.09);border.color:Util.alpha(Commons.Color.accent,0.38)
@@ -402,7 +405,7 @@ Item {
                     Rectangle {
                         width:parent.width;height:132;radius:16;border.color:Qt.alpha(root.tint,0.45)
                         gradient:Gradient {GradientStop{position:0;color:Qt.alpha(root.tint,0.13)}GradientStop{position:1;color:root.card}}
-                        CpuChip {x:14;y:6;width:120;height:120;busy:root.cpu.busyPct || 0;cores:root.coreLoads;tint:root.tint;stops:root.rampStops;dieFill:Commons.Color.background;glint:root.ink;animate:false}
+                        CpuChip {x:14;y:6;width:120;height:120;busy:root.cpu.busyPct || 0;cores:root.coreLoads;tint:root.tint;stops:root.rampStops;dieFill:Commons.Color.popups.background;glint:root.ink;animate:false}
                         Column {x:150;y:24;spacing:6
                             Heading{text:'CPU PULSE';font.pixelSize:22;font.letterSpacing:3}
                             Label{text:'Your processor, in motion.';font.pixelSize:11}

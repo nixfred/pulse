@@ -7,12 +7,17 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import socket
 import sqlite3
+import stat
 import subprocess
+import tempfile
+import threading
 import time
 
-STATE = Path(os.environ.get('XDG_STATE_HOME') or str(Path.home() / '.local/state')) / 'cpu-pulse'
+_state_home = os.environ.get('XDG_STATE_HOME', '')
+STATE = (Path(_state_home) if os.path.isabs(_state_home) else Path.home() / '.local/state') / 'cpu-pulse'
 ENV_KEYS = {'HERDR_ENV', 'HERDR_SOCKET_PATH', 'HERDR_WORKSPACE_ID', 'HERDR_TAB_ID', 'HERDR_PANE_ID', 'TMUX', 'TMUX_PANE', 'BOOMUX_SHELL_ID'}
 # The profile names supported by power-profiles-daemon, for reads and writes.
 PROFILES = ('power-saver', 'balanced', 'performance')
@@ -81,6 +86,15 @@ def window_for(pid, procs, windows):
         pid = procs.get(pid, {}).get('ppid', 0)
     return None
 
+def owned_socket(path):
+    try:
+        info = os.stat(path)
+    except (OSError, ValueError, TypeError):
+        return ''
+    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
+        return ''
+    return path
+
 def target_for(p, procs, wins):
     windows = {c['pid']: c for c in wins}
     w = window_for(p['pid'], procs, windows)
@@ -94,30 +108,32 @@ def target_for(p, procs, wins):
         if match:
             w = match[0]
     if not shell and env.get('HERDR_ENV') == '1' and env.get('HERDR_PANE_ID'):
-        sock = env.get('HERDR_SOCKET_PATH') or str(Path.home() / '.config/herdr/herdr.sock')
-        for q in procs.values():
-            if q['name'] != 'herdr':
-                continue
-            cw = window_for(q['pid'], procs, windows)
-            ce = environment(q['pid'])
-            cs = ce.get('HERDR_SOCKET_PATH') or str(Path.home() / '.config/herdr/herdr.sock')
-            if cw and cs == sock:
-                w = cw
-                host = {'kind': 'herdr', 'socket': sock, 'workspace': env.get('HERDR_WORKSPACE_ID', ''), 'tab': env.get('HERDR_TAB_ID', ''), 'pane': env['HERDR_PANE_ID']}
-                break
-    if not shell and not host and env.get('TMUX') and re.fullmatch(r'%\d+', env.get('TMUX_PANE', '')):
-        sock = env['TMUX'].rsplit(',', 2)[0]
-        pane = env['TMUX_PANE']
-        # Attach only to a client already displaying this pane's session.
-        session = run(['tmux', '-S', sock, 'display-message', '-p', '-t', pane, '#{session_id}']).strip()
-        for line in run(['tmux', '-S', sock, 'list-clients', '-F', '#{client_pid}\t#{session_id}\t#{client_name}']).splitlines():
-            parts = line.split('\t')
-            if len(parts) == 3 and parts[0].isdigit() and parts[1] == session:
-                cw = window_for(int(parts[0]), procs, windows)
-                if cw:
+        sock = owned_socket(env.get('HERDR_SOCKET_PATH') or str(Path.home() / '.config/herdr/herdr.sock'))
+        if sock:
+            for q in procs.values():
+                if q['name'] != 'herdr':
+                    continue
+                cw = window_for(q['pid'], procs, windows)
+                ce = environment(q['pid'])
+                cs = ce.get('HERDR_SOCKET_PATH') or str(Path.home() / '.config/herdr/herdr.sock')
+                if cw and cs == sock:
                     w = cw
-                    host = {'kind': 'tmux', 'socket': sock, 'pane': pane, 'client': parts[2]}
+                    host = {'kind': 'herdr', 'socket': sock, 'workspace': env.get('HERDR_WORKSPACE_ID', ''), 'tab': env.get('HERDR_TAB_ID', ''), 'pane': env['HERDR_PANE_ID']}
                     break
+    if not shell and not host and env.get('TMUX') and re.fullmatch(r'%\d+', env.get('TMUX_PANE', '')):
+        sock = owned_socket(env['TMUX'].rsplit(',', 2)[0])
+        if sock:
+            pane = env['TMUX_PANE']
+            # Attach only to a client already displaying this pane's session.
+            session = run(['tmux', '-S', sock, 'display-message', '-p', '-t', pane, '#{session_id}']).strip()
+            for line in (run(['tmux', '-S', sock, 'list-clients', '-F', '#{client_pid}\t#{session_id}\t#{client_name}']) if session else '').splitlines():
+                parts = line.split('\t')
+                if len(parts) == 3 and parts[0].isdigit() and parts[1] == session:
+                    cw = window_for(int(parts[0]), procs, windows)
+                    if cw:
+                        w = cw
+                        host = {'kind': 'tmux', 'socket': sock, 'pane': pane, 'client': parts[2]}
+                        break
     return {'address': w['address'], 'title': str(w.get('title', ''))[:100], 'workspace': str(w.get('workspace', {}).get('name', '')), 'host': host} if w else {}
 
 def all_processes():
@@ -349,7 +365,11 @@ def metrics(previous=None):
     psi = {}
     for line in read('/proc/pressure/cpu').splitlines():
         parts = line.split()
-        psi[parts[0]] = {k: float(v) for k, v in (s.split('=') for s in parts[1:])}
+        if len(parts) >= 2:
+            try:
+                psi[parts[0]] = {k: float(v) for k, v in (s.split('=', 1) for s in parts[1:] if '=' in s)}
+            except ValueError:
+                pass
     freq = frequency()
     known = [c['freq'] for c in cores if c['freq']]
     freq['avg'] = sum(known) / len(known) if known else None
@@ -413,9 +433,15 @@ def history(db, seconds, now=None):
 
 def atomic(name, value):
     path = STATE / name
-    tmp = path.with_suffix('.tmp')
-    tmp.write_text(json.dumps(value, separators=(',', ':'), ensure_ascii=True))
-    tmp.replace(path)
+    payload = json.dumps(value, separators=(',', ':'), ensure_ascii=True, allow_nan=False)
+    fd, filename = tempfile.mkstemp(prefix='.' + name + '.', suffix='.tmp', dir=STATE)
+    tmp = Path(filename)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            stream.write(payload)
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 # ---- demand-driven process scanning ---------------------------------------
 # The per-process walk below is essentially the entire cost of this daemon.
@@ -451,28 +477,36 @@ def daemon():
         last_history = last_procs = 0
         was_wanted = False
         rows = []
-        while True:
-            start = time.monotonic()
-            try:
-                m = metrics(previous)
-                if m['warm'] and start-last_history >= 15:
-                    record(db, m)
-                    atomic('history.json', {str(s): history(db, s, m['ts']) for s in (3600, 86400, 604800)})
-                    last_history = start
-                wanted = processes_wanted()
-                if wanted and (start-last_procs >= 9 or not was_wanted):
-                    rows, ticks = hogs(ticks, m['monotonic'])
-                    last_procs = start
-                elif not wanted:
-                    rows = []
-                was_wanted = wanted
-                m['hogs'] = rows
-                if m['warm']:
-                    atomic('snapshot.json', m)
-                previous = m
-            except (OSError, sqlite3.Error, RuntimeError, ValueError) as e:
-                print(f'CPU Pulse: {type(e).__name__}: {e}', flush=True)
-            time.sleep(max(0.2, 3-(time.monotonic()-start)))
+        stop = threading.Event()
+        def _stop(_sig, _frame):
+            stop.set()
+        signal.signal(signal.SIGTERM, _stop)
+        signal.signal(signal.SIGINT, _stop)
+        try:
+            while not stop.is_set():
+                start = time.monotonic()
+                try:
+                    m = metrics(previous)
+                    if m['warm'] and start-last_history >= 15:
+                        record(db, m)
+                        atomic('history.json', {str(s): history(db, s, m['ts']) for s in (3600, 86400, 604800)})
+                        last_history = start
+                    wanted = processes_wanted()
+                    if wanted and (start-last_procs >= 9 or not was_wanted):
+                        rows, ticks = hogs(ticks, m['monotonic'])
+                        last_procs = start
+                    elif not wanted:
+                        rows = []
+                    was_wanted = wanted
+                    m['hogs'] = rows
+                    if m['warm']:
+                        atomic('snapshot.json', m)
+                    previous = m
+                except (OSError, sqlite3.Error, RuntimeError, ValueError) as e:
+                    print(f'CPU Pulse: {type(e).__name__}: {e}', flush=True)
+                stop.wait(max(0.2, 3-(time.monotonic()-start)))
+        finally:
+            db.close()
 
 def focus(pid, start):
     # Re-read identity and routing on click; an old snapshot cannot focus a
@@ -488,6 +522,8 @@ def focus(pid, start):
     if not current or current['start'] != start or Path(f'/proc/{pid}').stat().st_uid != os.getuid():
         raise RuntimeError('Process exited or identity changed. Refresh the list.')
     host = target.get('host', {})
+    if host.get('socket') and not owned_socket(host['socket']):
+        host = {}
     if host.get('kind') == 'herdr':
         for kind, pattern in [('workspace', r'w[\w-]{1,32}'), ('tab', r'w[\w-]{1,32}:t[\w-]{1,32}'), ('pane', r'w[\w-]{1,32}:p[\w-]{1,32}')]:
             value = host.get(kind, '')

@@ -6,12 +6,17 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import socket
 import sqlite3
+import stat
 import subprocess
+import tempfile
+import threading
 import time
 
-STATE = Path(os.environ.get('XDG_STATE_HOME', str(Path.home() / '.local/state'))) / 'net-pulse'
+_state_home = os.environ.get('XDG_STATE_HOME', '')
+STATE = (Path(_state_home) if os.path.isabs(_state_home) else Path.home() / '.local/state') / 'net-pulse'
 ENV_KEYS = {'HERDR_ENV', 'HERDR_SOCKET_PATH', 'HERDR_WORKSPACE_ID', 'HERDR_TAB_ID', 'HERDR_PANE_ID', 'TMUX', 'TMUX_PANE', 'BOOMUX_SHELL_ID'}
 PROBE = '1.1.1.1'
 PROBE6 = '2606:4700:4700::1111'
@@ -482,7 +487,9 @@ def ping_start(host):
     if not host or not re.fullmatch(r'[0-9a-fA-F:.]{3,45}', host):
         return None
     try:
-        return subprocess.Popen(['ping', '-n', '-c', '1', '-W', '1', host], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        proc = subprocess.Popen(['ping', '-n', '-c', '1', '-W', '1', host], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        proc._started = time.monotonic()
+        return proc
     except OSError:
         return None
 
@@ -492,8 +499,25 @@ def ping_collect(proc):
     if proc is None:
         return True, None
     if proc.poll() is None:
+        if time.monotonic() - getattr(proc, '_started', 0) > 6.0:
+            try:
+                proc.kill()
+                proc.wait(timeout=1)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            if proc.stdout:
+                try:
+                    proc.stdout.close()
+                except OSError:
+                    pass
+            return True, -1
         return False, None
-    out = proc.stdout.read() if proc.stdout else ''
+    out = ''
+    if proc.stdout:
+        try:
+            out = proc.stdout.read()
+        finally:
+            proc.stdout.close()
     m = re.search(r'time[=<]([\d.]+)', out)
     return True, float(m.group(1)) if m and proc.returncode == 0 else -1
 
@@ -534,6 +558,16 @@ def window_for(pid, procs, windows):
     return None
 
 
+def owned_socket(path):
+    try:
+        info = os.stat(path)
+    except (OSError, ValueError, TypeError):
+        return ''
+    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
+        return ''
+    return path
+
+
 def target_for(p, procs, wins):
     windows = {c['pid']: c for c in wins}
     w = window_for(p['pid'], procs, windows)
@@ -545,28 +579,30 @@ def target_for(p, procs, wins):
         if match:
             w = match[0]
     if not shell and env.get('HERDR_ENV') == '1' and env.get('HERDR_PANE_ID'):
-        sock = env.get('HERDR_SOCKET_PATH') or str(Path.home() / '.config/herdr/herdr.sock')
-        for q in procs.values():
-            if q['name'] != 'herdr':
-                continue
-            cw = window_for(q['pid'], procs, windows)
-            cs = environment(q['pid']).get('HERDR_SOCKET_PATH') or str(Path.home() / '.config/herdr/herdr.sock')
-            if cw and cs == sock:
-                w = cw
-                host = {'kind': 'herdr', 'socket': sock, 'workspace': env.get('HERDR_WORKSPACE_ID', ''), 'tab': env.get('HERDR_TAB_ID', ''), 'pane': env['HERDR_PANE_ID']}
-                break
-    if not shell and not host and env.get('TMUX') and re.fullmatch(r'%\d+', env.get('TMUX_PANE', '')):
-        sock = env['TMUX'].rsplit(',', 2)[0]
-        pane = env['TMUX_PANE']
-        session = run(['tmux', '-S', sock, 'display-message', '-p', '-t', pane, '#{session_id}']).strip()
-        for line in run(['tmux', '-S', sock, 'list-clients', '-F', '#{client_pid}\t#{session_id}\t#{client_name}']).splitlines():
-            parts = line.split('\t')
-            if len(parts) == 3 and parts[0].isdigit() and parts[1] == session:
-                cw = window_for(int(parts[0]), procs, windows)
-                if cw:
+        sock = owned_socket(env.get('HERDR_SOCKET_PATH') or str(Path.home() / '.config/herdr/herdr.sock'))
+        if sock:
+            for q in procs.values():
+                if q['name'] != 'herdr':
+                    continue
+                cw = window_for(q['pid'], procs, windows)
+                cs = environment(q['pid']).get('HERDR_SOCKET_PATH') or str(Path.home() / '.config/herdr/herdr.sock')
+                if cw and cs == sock:
                     w = cw
-                    host = {'kind': 'tmux', 'socket': sock, 'pane': pane, 'client': parts[2]}
+                    host = {'kind': 'herdr', 'socket': sock, 'workspace': env.get('HERDR_WORKSPACE_ID', ''), 'tab': env.get('HERDR_TAB_ID', ''), 'pane': env['HERDR_PANE_ID']}
                     break
+    if not shell and not host and env.get('TMUX') and re.fullmatch(r'%\d+', env.get('TMUX_PANE', '')):
+        sock = owned_socket(env['TMUX'].rsplit(',', 2)[0])
+        if sock:
+            pane = env['TMUX_PANE']
+            session = run(['tmux', '-S', sock, 'display-message', '-p', '-t', pane, '#{session_id}']).strip()
+            for line in (run(['tmux', '-S', sock, 'list-clients', '-F', '#{client_pid}\t#{session_id}\t#{client_name}']) if session else '').splitlines():
+                parts = line.split('\t')
+                if len(parts) == 3 and parts[0].isdigit() and parts[1] == session:
+                    cw = window_for(int(parts[0]), procs, windows)
+                    if cw:
+                        w = cw
+                        host = {'kind': 'tmux', 'socket': sock, 'pane': pane, 'client': parts[2]}
+                        break
     return {'address': w['address'], 'title': str(w.get('title', ''))[:100], 'workspace': str(w.get('workspace', {}).get('name', '')), 'host': host} if w else {}
 
 
@@ -580,6 +616,8 @@ def focus(pid, start):
     if not target:
         raise RuntimeError('No existing window or attached session for this process.')
     host = target.get('host', {})
+    if host.get('socket') and not owned_socket(host['socket']):
+        host = {}
     if host.get('kind') == 'herdr':
         for kind, pattern in [('workspace', r'w[\w-]{1,32}'), ('tab', r'w[\w-]{1,32}:t[\w-]{1,32}'), ('pane', r'w[\w-]{1,32}:p[\w-]{1,32}')]:
             value = host.get(kind, '')
@@ -734,9 +772,31 @@ def usage(db, seconds, now=None):
 
 def atomic(name, value):
     path = STATE / name
-    tmp = path.with_suffix('.tmp')
-    tmp.write_text(json.dumps(value, separators=(',', ':'), ensure_ascii=True))
-    tmp.replace(path)
+    payload = json.dumps(value, separators=(',', ':'), ensure_ascii=True, allow_nan=False)
+    fd, filename = tempfile.mkstemp(prefix='.' + name + '.', suffix='.tmp', dir=STATE)
+    tmp = Path(filename)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            stream.write(payload)
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+# ---- demand-driven socket & process scanning ------------------------------
+# talkers() runs `ss -tunpH`, walks /proc and asks hyprctl for client windows.
+# Only the Talkers and Network lab tabs read those fields, so skip the walk
+# when the panel is closed — the same contract the other four collectors follow.
+WANT_PROCESSES = STATE / 'want-processes'
+WANT_TTL = 30
+EMPTY_TALKERS = {'rows': [], 'total': 0, 'anonymous': 0, 'listening': 0}
+
+
+def processes_wanted():
+    try:
+        return time.time() - WANT_PROCESSES.stat().st_mtime < WANT_TTL
+    except OSError:
+        return False
 
 
 # ----------------------------------------------------------------- daemon
@@ -749,66 +809,98 @@ def daemon():
             return
         db = db_open()
         cache = {'devices': {}, 'general': {}, 'addresses': {}, 'connections': {}, 'networks': [], 'band': {}, 'dns': [], 'provider': '', 'routes': [], 'saved': [],
-                 'talkers': {'rows': [], 'total': 0, 'anonymous': 0, 'listening': 0}}
-        jobs = {'medium': (6, medium_jobs), 'slow': (15, slow_jobs), 'talkers': (9, lambda c: c.update(talkers=talkers()))}
+                 'talkers': dict(EMPTY_TALKERS)}
+        jobs = {'medium': (6, medium_jobs), 'slow': (15, slow_jobs)}
         due = {k: 0 for k in jobs}
+        last_talkers = 0
+        was_wanted = False
         counters, counted_at, tcp_prev, tcp_at = None, 0, None, 0
         pings = {'gateway': None, 'internet': None}
         samples = {'gateway': [], 'internet': []}
         acc = {'rx': [], 'tx': [], 'latency': [], 'signal': []}
         last_history = time.monotonic()
-        while True:
-            start = time.monotonic()
-            try:
-                # Sample the counters first and timestamp that moment. Reading
-                # them after the slow jobs charged their duration to the wrong
-                # interval and made rates leap and collapse.
-                sampled = time.monotonic()
-                now_counters = netdev()
-                tcp_now = tcp_stats()
-                speed = rates(counters, now_counters, sampled - counted_at if counters else 0)
-                counters, counted_at = now_counters, sampled
-                tcp_rates = {k: max(0, tcp_now.get(k, 0) - tcp_prev.get(k, 0)) / (sampled - tcp_at) for k in ('RetransSegs', 'ActiveOpens', 'PassiveOpens', 'InSegs', 'OutSegs')} if tcp_prev and sampled > tcp_at else {}
-                tcp_prev, tcp_at = tcp_now, sampled
-                for name, (interval, fn) in jobs.items():
-                    if start >= due[name]:
+        stop = threading.Event()
+        def _stop(_sig, _frame):
+            stop.set()
+        signal.signal(signal.SIGTERM, _stop)
+        signal.signal(signal.SIGINT, _stop)
+        try:
+            while not stop.is_set():
+                start = time.monotonic()
+                try:
+                    # Sample the counters first and timestamp that moment. Reading
+                    # them after the slow jobs charged their duration to the wrong
+                    # interval and made rates leap and collapse.
+                    sampled = time.monotonic()
+                    now_counters = netdev()
+                    tcp_now = tcp_stats()
+                    speed = rates(counters, now_counters, sampled - counted_at if counters else 0)
+                    counters, counted_at = now_counters, sampled
+                    tcp_rates = {k: max(0, tcp_now.get(k, 0) - tcp_prev.get(k, 0)) / (sampled - tcp_at) for k in ('RetransSegs', 'ActiveOpens', 'PassiveOpens', 'InSegs', 'OutSegs')} if tcp_prev and sampled > tcp_at else {}
+                    tcp_prev, tcp_at = tcp_now, sampled
+                    for name, (interval, fn) in jobs.items():
+                        if start >= due[name]:
+                            try:
+                                fn(cache)
+                            except (OSError, ValueError) as e:
+                                print(f'Net Pulse: {name}: {type(e).__name__}: {e}', flush=True)
+                            due[name] = start + interval
+                    wanted = processes_wanted()
+                    if wanted and (start - last_talkers >= 9 or not was_wanted):
                         try:
-                            fn(cache)
+                            cache['talkers'] = talkers()
                         except (OSError, ValueError) as e:
-                            print(f'Net Pulse: {name}: {type(e).__name__}: {e}', flush=True)
-                        due[name] = start + interval
-                route = default_route()
-                iface = route.get('iface', '')
-                for key, host in (('gateway', route.get('gateway', '')), ('internet', route.get('probe', PROBE) if iface else '')):
-                    done, value = ping_collect(pings[key])
-                    if done:
-                        if pings[key] is not None:
-                            samples[key] = (samples[key] + [value])[-PING_WINDOW:]
-                        pings[key] = ping_start(host) if host else None
-                        if not host:
-                            samples[key] = []
-                m = snapshot(cache, counters, speed, route, samples, tcp_now, tcp_rates)
-                if iface:
-                    acc['rx'].append(m['rates']['rx'])
-                    acc['tx'].append(m['rates']['tx'])
-                    if m['ping']['internet'] is not None:
-                        acc['latency'].append(m['ping']['internet'] if m['ping']['internet'] >= 0 else None)
-                    if m['wifi'].get('quality') is not None:
-                        acc['signal'].append(m['wifi']['quality'])
-                if start - last_history >= HISTORY_INTERVAL:
-                    span = min(4 * HISTORY_INTERVAL, max(1.0, start - last_history))
-                    if iface and acc['rx']:
-                        lat = [v for v in acc['latency'] if v is not None]
-                        record(db, m['ts'], sum(acc['rx']) / len(acc['rx']), sum(acc['tx']) / len(acc['tx']), sum(lat) / len(lat) if lat else None,
-                               sum(acc['signal']) / len(acc['signal']) if acc['signal'] else None, iface, span)
-                    atomic('history.json', {str(s): history(db, s, m['ts']) for s in (3600, 86400, 604800)})
-                    atomic('usage.json', {str(s): usage(db, s, m['ts']) for s in USAGE_RANGES})
-                    acc = {'rx': [], 'tx': [], 'latency': [], 'signal': []}
-                    last_history = start
-                atomic('snapshot.json', m)
-            except (OSError, sqlite3.Error, RuntimeError, ValueError) as e:
-                print(f'Net Pulse: {type(e).__name__}: {e}', flush=True)
-            time.sleep(max(0.2, 2 - (time.monotonic() - start)))
+                            print(f'Net Pulse: talkers: {type(e).__name__}: {e}', flush=True)
+                        last_talkers = start
+                    elif not wanted:
+                        cache['talkers'] = dict(EMPTY_TALKERS)
+                    was_wanted = wanted
+                    route = default_route()
+                    iface = route.get('iface', '')
+                    for key, host in (('gateway', route.get('gateway', '')), ('internet', route.get('probe', PROBE) if iface else '')):
+                        done, value = ping_collect(pings[key])
+                        if done:
+                            if pings[key] is not None:
+                                samples[key] = (samples[key] + [value])[-PING_WINDOW:]
+                            pings[key] = ping_start(host) if host else None
+                            if not host:
+                                samples[key] = []
+                    m = snapshot(cache, counters, speed, route, samples, tcp_now, tcp_rates)
+                    if iface:
+                        acc['rx'].append(m['rates']['rx'])
+                        acc['tx'].append(m['rates']['tx'])
+                        if m['ping']['internet'] is not None:
+                            acc['latency'].append(m['ping']['internet'] if m['ping']['internet'] >= 0 else None)
+                        if m['wifi'].get('quality') is not None:
+                            acc['signal'].append(m['wifi']['quality'])
+                    if start - last_history >= HISTORY_INTERVAL:
+                        span = min(4 * HISTORY_INTERVAL, max(1.0, start - last_history))
+                        if iface and acc['rx']:
+                            lat = [v for v in acc['latency'] if v is not None]
+                            record(db, m['ts'], sum(acc['rx']) / len(acc['rx']), sum(acc['tx']) / len(acc['tx']), sum(lat) / len(lat) if lat else None,
+                                   sum(acc['signal']) / len(acc['signal']) if acc['signal'] else None, iface, span)
+                        atomic('history.json', {str(s): history(db, s, m['ts']) for s in (3600, 86400, 604800)})
+                        atomic('usage.json', {str(s): usage(db, s, m['ts']) for s in USAGE_RANGES})
+                        acc = {'rx': [], 'tx': [], 'latency': [], 'signal': []}
+                        last_history = start
+                    atomic('snapshot.json', m)
+                except (OSError, sqlite3.Error, RuntimeError, ValueError) as e:
+                    print(f'Net Pulse: {type(e).__name__}: {e}', flush=True)
+                stop.wait(max(0.2, 2 - (time.monotonic() - start)))
+        finally:
+            for proc in pings.values():
+                if proc is not None:
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=1)
+                    except (OSError, subprocess.TimeoutExpired):
+                        pass
+                    if proc.stdout:
+                        try:
+                            proc.stdout.close()
+                        except OSError:
+                            pass
+            db.close()
 
 
 def medium_jobs(cache):

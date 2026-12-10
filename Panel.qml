@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import Quickshell
 import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
@@ -159,6 +158,18 @@ Panel {
     }
     function openSection(key) { root.chooseMode = false; root.active = key; root.open() }
     function showPage(key) { root.active = key }
+    function resetScroll() { if (scroller) scroller.contentY = 0 }
+    readonly property int liveRecorders: {
+        var live = 0
+        for (var i = 0; i < root.domains.length; i++) if (root.domains[i] && !root.domains[i].stale) live++
+        return live
+    }
+    readonly property string uptimeLabel: {
+        var s = cpuSection && cpuSection.cpu && cpuSection.cpu.uptime ? Math.floor(Number(cpuSection.cpu.uptime)) : 0
+        if (!s || s < 60) return ''
+        var d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60)
+        return d > 0 ? 'up ' + d + 'd ' + h + 'h' : h > 0 ? 'up ' + h + 'h ' + m + 'm' : 'up ' + m + 'm'
+    }
     function status() {
         return JSON.stringify({
             opened: root.opened, active: root.active, version: root.version,
@@ -377,21 +388,43 @@ Panel {
         property string text: ''
         property bool selected: false
         property color accent: root.ink
+        property bool hasDot: false
+        property color dotColor: root.ink
+        property bool dotAlert: false
         signal clicked()
-        implicitWidth: caption.implicitWidth + 26
+        implicitWidth: tabRow.implicitWidth + 24
         implicitHeight: 34
         radius: 9
         color: act.selected ? Qt.alpha(accent, Style.selectedFillAlpha) : area.containsMouse ? Style.hoverFill : Style.normalFill
         border.color: act.selected ? accent : area.containsMouse ? Style.hoverBorderColor : Style.normalBorderColor
         Behavior on color { ColorAnimation { duration: 120 } }
-        Text {
-            id: caption
+        Behavior on border.color { ColorAnimation { duration: 120 } }
+        Row {
+            id: tabRow
             anchors.centerIn: parent
-            text: act.text
-            color: act.selected ? root.ink : root.inkDim
-            font.pixelSize: 12
-            font.bold: act.selected
-            textFormat: Text.PlainText
+            spacing: 7
+            Rectangle {
+                visible: act.hasDot
+                width: 6; height: 6; radius: 3
+                anchors.verticalCenter: parent.verticalCenter
+                color: act.dotColor
+                opacity: act.selected || act.dotAlert ? 1 : 0.85
+                SequentialAnimation on opacity {
+                    running: root.opened && act.hasDot && act.dotAlert
+                    loops: Animation.Infinite
+                    NumberAnimation { to: 0.25; duration: 600 }
+                    NumberAnimation { to: 1.0; duration: 600 }
+                }
+            }
+            Text {
+                id: caption
+                anchors.verticalCenter: parent.verticalCenter
+                text: act.text
+                color: act.selected ? root.ink : root.inkDim
+                font.pixelSize: 12
+                font.bold: act.selected
+                textFormat: Text.PlainText
+            }
         }
         MouseArea {
             id: area
@@ -422,13 +455,19 @@ Panel {
             Keys.onEscapePressed: { if (root.chooseMode) root.chooseMode = false; else root.close() }
             Keys.onPressed: function (event) {
                 if (root.chooseMode) return
+                if (netSection && netSection.typingInput) return
                 if (event.key === Qt.Key_Left) {
                     root.active = root.pages[Math.max(0, root.pageIndex - 1)].key
                     event.accepted = true
-                }
-                if (event.key === Qt.Key_Right) {
+                } else if (event.key === Qt.Key_Right) {
                     root.active = root.pages[Math.min(root.pages.length - 1, root.pageIndex + 1)].key
                     event.accepted = true
+                } else if (event.key >= Qt.Key_1 && event.key <= Qt.Key_9 && event.modifiers === Qt.NoModifier) {
+                    var idx = event.key - Qt.Key_1
+                    if (idx < root.pages.length) {
+                        root.active = root.pages[idx].key
+                        event.accepted = true
+                    }
                 }
             }
             Rectangle { anchors.fill: parent; anchors.margins: -10; radius: 14; color: Commons.Color.popups.background }
@@ -461,59 +500,137 @@ Panel {
                     width: scroller.width - 10
                     spacing: 14
 
-                    // Header: the product name, and the verdict of whichever
-                    // page you are on. On Overview that is the machine's worst
-                    // reading, which is the one you came to find.
-                    Row {
+                    // Header: brand waveform mark, product title with live version
+                    // badge, and the verdict pill of whichever page you are on.
+                    Item {
                         width: parent.width
-                        spacing: 10
-                        Column {
-                            width: parent.width - 290
-                            spacing: 3
-                            Heading {
-                                text: {
-                                    if (root.chooseMode) return 'PULSE'
-                                    var s = root.sectionFor(root.active)
-                                    return s ? s.sectionTitle.toUpperCase() + ' PULSE' : 'PULSE'
+                        height: headerRow.implicitHeight
+                        Row {
+                            id: headerRow
+                            anchors.left: parent.left
+                            anchors.right: verdictPill.left
+                            anchors.rightMargin: 12
+                            spacing: 12
+                            // Crisp Pulse ECG telemetry mark (painted once per tint change).
+                            Rectangle {
+                                width: 38; height: 38; radius: 10
+                                anchors.verticalCenter: parent.verticalCenter
+                                color: Qt.alpha(verdictPill.subjectTint, 0.12)
+                                border.color: Qt.alpha(verdictPill.subjectTint, 0.48)
+                                Canvas {
+                                    id: brandMark
+                                    anchors.fill: parent
+                                    property color strokeTint: verdictPill.subjectTint
+                                    onStrokeTintChanged: requestPaint()
+                                    onPaint: {
+                                        var c = getContext('2d'), w = width, h = height, mid = h * 0.54
+                                        c.reset(); c.clearRect(0, 0, w, h)
+                                        c.strokeStyle = strokeTint
+                                        c.lineWidth = 2.0
+                                        c.lineCap = 'round'; c.lineJoin = 'round'
+                                        c.beginPath()
+                                        c.moveTo(5, mid)
+                                        c.lineTo(11, mid)
+                                        c.lineTo(14.5, mid - 3.5)
+                                        c.lineTo(17.5, mid + 5.5)
+                                        c.lineTo(21, mid - 10.5)
+                                        c.lineTo(24.5, mid + 7)
+                                        c.lineTo(27.5, mid)
+                                        c.lineTo(w - 5, mid)
+                                        c.stroke()
+                                    }
                                 }
-                                font.pixelSize: 19
-                                font.letterSpacing: 3
                             }
-                            Label {
-                                text: {
-                                    var tail = root.version !== '' ? '   ·   v' + root.version : ''
-                                    if (root.chooseMode) return 'Choose what the bar icon shows.' + tail
-                                    var s = root.sectionFor(root.active)
-                                    return (s ? s.sectionBlurb : 'CPU, memory, storage, network and graphics in one place.') + tail
+                            Column {
+                                width: Math.max(180, parent.width - 50)
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 3
+                                Row {
+                                    spacing: 10
+                                    Heading {
+                                        text: {
+                                            if (root.chooseMode) return 'PULSE'
+                                            var s = root.sectionFor(root.active)
+                                            return s ? s.sectionTitle.toUpperCase() + ' PULSE' : 'PULSE'
+                                        }
+                                        font.pixelSize: 19
+                                        font.letterSpacing: 3
+                                        anchors.verticalCenter: parent.verticalCenter
+                                    }
+                                    Rectangle {
+                                        visible: root.version !== ''
+                                        width: verBadge.implicitWidth + 14
+                                        height: 20
+                                        radius: 10
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        color: Qt.alpha(verdictPill.subjectTint, 0.14)
+                                        border.color: Qt.alpha(verdictPill.subjectTint, 0.45)
+                                        Text {
+                                            id: verBadge
+                                            anchors.centerIn: parent
+                                            text: 'v' + root.version
+                                            color: root.ink
+                                            font.family: Style.font.family
+                                            font.pixelSize: 10
+                                            font.bold: true
+                                            font.letterSpacing: 0.5
+                                            textFormat: Text.PlainText
+                                        }
+                                    }
                                 }
-                                font.pixelSize: 11
+                                Label {
+                                    width: parent.width
+                                    elide: Text.ElideRight
+                                    text: {
+                                        if (root.chooseMode) return 'Choose what the bar icon shows.'
+                                        var s = root.sectionFor(root.active)
+                                        return s ? s.sectionBlurb : 'CPU, memory, storage, network and graphics in one place.'
+                                    }
+                                    font.pixelSize: 11
+                                }
                             }
                         }
                         Rectangle {
                             id: verdictPill
-                            width: 280
-                            height: 32
-                            radius: 16
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: Math.min(340, Math.max(176, verdictRow.implicitWidth + 32))
+                            height: 34
+                            radius: 17
                             // On a domain page the pill speaks for that domain.
                             // On Overview, Settings or About it speaks for the
                             // unhappiest domain, which is the reading you most
                             // need to see without choosing a page first.
                             readonly property var subject: root.chooseMode ? root.worst : (root.sectionFor(root.active) || root.worst)
                             readonly property color subjectTint: subject ? subject.tint : root.ink
-                            color: Qt.alpha(subjectTint, 0.14)
-                            border.color: Qt.alpha(subjectTint, 0.5)
+                            gradient: Gradient {
+                                orientation: Gradient.Horizontal
+                                GradientStop { position: 0; color: Qt.alpha(verdictPill.subjectTint, 0.20) }
+                                GradientStop { position: 1; color: Qt.alpha(verdictPill.subjectTint, 0.08) }
+                            }
+                            border.color: Qt.alpha(subjectTint, 0.55)
                             Row {
+                                id: verdictRow
                                 anchors.centerIn: parent
-                                spacing: 7
-                                Rectangle {
-                                    width: 6; height: 6; radius: 3
-                                    color: verdictPill.subjectTint
+                                spacing: 8
+                                Item {
+                                    width: 10; height: 10
                                     anchors.verticalCenter: parent.verticalCenter
-                                    SequentialAnimation on opacity {
-                                        running: root.opened && !!verdictPill.subject && !verdictPill.subject.stale
-                                        loops: Animation.Infinite
-                                        NumberAnimation { to: 0.3; duration: 900 }
-                                        NumberAnimation { to: 1; duration: 900 }
+                                    Rectangle {
+                                        anchors.centerIn: parent
+                                        width: 10; height: 10; radius: 5
+                                        color: Qt.alpha(verdictPill.subjectTint, 0.28)
+                                    }
+                                    Rectangle {
+                                        anchors.centerIn: parent
+                                        width: 6; height: 6; radius: 3
+                                        color: verdictPill.subjectTint
+                                        SequentialAnimation on opacity {
+                                            running: root.opened && !!verdictPill.subject && !verdictPill.subject.stale
+                                            loops: Animation.Infinite
+                                            NumberAnimation { to: 0.3; duration: 900 }
+                                            NumberAnimation { to: 1; duration: 900 }
+                                        }
                                     }
                                 }
                                 Label {
@@ -521,6 +638,8 @@ Panel {
                                     // phrase. Everywhere else it names the actual
                                     // constraint, so the pill can never say
                                     // "cruising" while Constraints says critical.
+                                    width: Math.min(implicitWidth, 290)
+                                    elide: Text.ElideRight
                                     text: {
                                         if (!verdictPill.subject) return 'WAITING FOR TELEMETRY'
                                         if (root.sectionFor(root.active) && !root.chooseMode) return verdictPill.subject.verdict
@@ -528,30 +647,55 @@ Panel {
                                         return verdictPill.subject.sectionTitle.toUpperCase() + ' · ' + verdictPill.subject.constraintLabel.toUpperCase()
                                     }
                                     color: root.ink
-                                    font.pixelSize: 9
+                                    font.pixelSize: 10
+                                    font.letterSpacing: 0.8
                                     font.bold: true
                                 }
                             }
                         }
                     }
 
-                    // Page switcher.
-                    Row {
+                    // Page switcher with live per-domain status LEDs + quiet system vitals on right.
+                    Item {
                         visible: !root.chooseMode
-                        height: visible ? implicitHeight : 0
-                        spacing: 8
-                        Repeater {
-                            model: root.pages
-                            Action {
-                                required property int index
-                                required property var modelData
-                                text: modelData.label
-                                selected: root.active === modelData.key
-                                accent: {
-                                    var s = root.sectionFor(modelData.key)
-                                    return s ? s.tint : root.ink
+                        width: parent.width
+                        height: visible ? navRow.implicitHeight : 0
+                        Row {
+                            id: navRow
+                            anchors.left: parent.left
+                            spacing: 7
+                            Repeater {
+                                model: root.pages
+                                Action {
+                                    required property int index
+                                    required property var modelData
+                                    readonly property var dom: root.sectionFor(modelData.key)
+                                    text: modelData.label
+                                    selected: root.active === modelData.key
+                                    accent: dom ? dom.tint : verdictPill.subjectTint
+                                    hasDot: !!dom
+                                    dotColor: dom ? (dom.stale ? Commons.Color.urgent : dom.tint) : root.ink
+                                    dotAlert: !!dom && (dom.stale || dom.concern >= 0.85)
+                                    onClicked: root.active = modelData.key
                                 }
-                                onClicked: root.active = modelData.key
+                            }
+                        }
+                        Row {
+                            visible: parent.width - navRow.implicitWidth > 180
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 8
+                            Rectangle {
+                                width: 6; height: 6; radius: 3
+                                anchors.verticalCenter: parent.verticalCenter
+                                color: root.liveRecorders === root.domains.length ? verdictPill.subjectTint : Commons.Color.urgent
+                            }
+                            Label {
+                                font.pixelSize: 10
+                                font.family: Style.font.family
+                                color: root.liveRecorders === root.domains.length ? root.inkDim : Commons.Color.urgent
+                                text: root.liveRecorders + '/' + root.domains.length + ' live'
+                                      + (root.uptimeLabel !== '' ? '  ·  ' + root.uptimeLabel : '')
                             }
                         }
                     }
@@ -622,7 +766,7 @@ Panel {
                               ? 'Pick a readout to pin the icon, or Auto to let it follow the constraint  ·  Esc closes'
                               : (root.barAuto ? 'Icon follows the biggest constraint'
                                               : 'Icon pinned to ' + (root.barDomain ? root.barDomain.sectionTitle : root.barSource))
-                                + '  ·  right-click it to change  ·  ← → switches pages  ·  Esc closes')
+                                + '  ·  right-click it to change  ·  1–9 jump  ·  ← → switch  ·  Esc closes')
                     }
                 }
             }

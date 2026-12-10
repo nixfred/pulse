@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import socket
 import sqlite3
 import stat
@@ -36,6 +37,10 @@ PSEUDO_FS = {'proc', 'sysfs', 'tmpfs', 'devtmpfs', 'devpts', 'cgroup', 'cgroup2'
 NETWORK_FS = {'nfs', 'nfs4', 'cifs', 'smb3', 'smbfs', '9p', 'afs', 'ceph', 'glusterfs', 'sshfs',
               'davfs', 'fuse.sshfs', 'fuse.rclone', 'fuse.davfs2', 'fuse.gcsfuse', 'fuse.s3fs'}
 REMOTE_DEADLINE = 1.5
+# Remote mounts (NFS, CIFS, rclone, SSHFS) change capacity slowly and every
+# statvfs hits the network or wakes an autofs mount. Reuse a good reading for
+# this long between probes instead of spawning threads every 3 seconds.
+REMOTE_POLL_INTERVAL = 30.0
 # A share that answered recently but is taking longer than the deadline this
 # time is slow, not gone. It keeps its reading and its standing for this long
 # before it is reported as not answering.
@@ -132,6 +137,19 @@ def window_for(pid, procs, windows):
         pid = procs.get(pid, {}).get('ppid', 0)
     return None
 
+def owned_socket(path):
+    # Herdr/TMUX socket paths come from the target process's own environment,
+    # so they are attacker-influenced. Only a path that is currently a socket
+    # owned by this user is usable; anything else degrades to plain window
+    # focus rather than failing the click.
+    try:
+        info = os.stat(path)
+    except (OSError, ValueError, TypeError):
+        return ''
+    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
+        return ''
+    return path
+
 def target_for(p, procs, wins, query=None):
     query = run if query is None else query
     windows = {c['pid']: c for c in wins}
@@ -146,30 +164,32 @@ def target_for(p, procs, wins, query=None):
         if match:
             w = match[0]
     if not shell and env.get('HERDR_ENV') == '1' and env.get('HERDR_PANE_ID'):
-        sock = env.get('HERDR_SOCKET_PATH') or str(Path.home() / '.config/herdr/herdr.sock')
-        for q in procs.values():
-            if q['name'] != 'herdr':
-                continue
-            cw = window_for(q['pid'], procs, windows)
-            ce = environment(q['pid'])
-            cs = ce.get('HERDR_SOCKET_PATH') or str(Path.home() / '.config/herdr/herdr.sock')
-            if cw and cs == sock:
-                w = cw
-                host = {'kind': 'herdr', 'socket': sock, 'workspace': env.get('HERDR_WORKSPACE_ID', ''), 'tab': env.get('HERDR_TAB_ID', ''), 'pane': env['HERDR_PANE_ID']}
-                break
-    if not shell and not host and env.get('TMUX') and re.fullmatch(r'%\d+', env.get('TMUX_PANE', '')):
-        sock = env['TMUX'].rsplit(',', 2)[0]
-        pane = env['TMUX_PANE']
-        # Attach only to a client already displaying this pane's session.
-        session = query(['tmux', '-S', sock, 'display-message', '-p', '-t', pane, '#{session_id}']).strip()
-        for line in (query(['tmux', '-S', sock, 'list-clients', '-F', '#{client_pid}\t#{session_id}\t#{client_name}']) if session else '').splitlines():
-            parts = line.split('\t')
-            if len(parts) == 3 and parts[0].isdigit() and parts[1] == session:
-                cw = window_for(int(parts[0]), procs, windows)
-                if cw:
+        sock = owned_socket(env.get('HERDR_SOCKET_PATH') or str(Path.home() / '.config/herdr/herdr.sock'))
+        if sock:
+            for q in procs.values():
+                if q['name'] != 'herdr':
+                    continue
+                cw = window_for(q['pid'], procs, windows)
+                ce = environment(q['pid'])
+                cs = ce.get('HERDR_SOCKET_PATH') or str(Path.home() / '.config/herdr/herdr.sock')
+                if cw and cs == sock:
                     w = cw
-                    host = {'kind': 'tmux', 'socket': sock, 'pane': pane, 'client': parts[2]}
+                    host = {'kind': 'herdr', 'socket': sock, 'workspace': env.get('HERDR_WORKSPACE_ID', ''), 'tab': env.get('HERDR_TAB_ID', ''), 'pane': env['HERDR_PANE_ID']}
                     break
+    if not shell and not host and env.get('TMUX') and re.fullmatch(r'%\d+', env.get('TMUX_PANE', '')):
+        sock = owned_socket(env['TMUX'].rsplit(',', 2)[0])
+        if sock:
+            pane = env['TMUX_PANE']
+            # Attach only to a client already displaying this pane's session.
+            session = query(['tmux', '-S', sock, 'display-message', '-p', '-t', pane, '#{session_id}']).strip()
+            for line in (query(['tmux', '-S', sock, 'list-clients', '-F', '#{client_pid}\t#{session_id}\t#{client_name}']) if session else '').splitlines():
+                parts = line.split('\t')
+                if len(parts) == 3 and parts[0].isdigit() and parts[1] == session:
+                    cw = window_for(int(parts[0]), procs, windows)
+                    if cw:
+                        w = cw
+                        host = {'kind': 'tmux', 'socket': sock, 'pane': pane, 'client': parts[2]}
+                        break
     return {'address': w['address'], 'title': str(w.get('title', ''))[:100], 'workspace': str(w.get('workspace', {}).get('name', '')), 'host': host} if w else {}
 
 def io_counters(pid):
@@ -381,13 +401,17 @@ class RemoteProbe:
                     self.failed.add(mount)
                 self.pending.pop(mount, None)
 
-    def start(self, mount):
+    def start(self, mount, max_age=REMOTE_POLL_INTERVAL):
+        now = time.monotonic()
         with self.lock:
             if mount in self.pending:
                 return
+            cached = self.good.get(mount)
+            if max_age > 0 and cached is not None and mount not in self.failed and now - cached[0] < max_age:
+                return
             thread = threading.Thread(target=self._probe, args=(mount,), daemon=True)
             self.pending[mount] = thread
-            self.started[mount] = time.monotonic()
+            self.started[mount] = now
             try:
                 thread.start()
             except Exception:
@@ -980,8 +1004,13 @@ def daemon():
             # Still worth surfacing: the reader chose that layout or did not.
             errors['state'] = '; '.join(n + ' ' + unsafe[n] for n in warned)
             print('Disk Pulse state: ' + errors['state'], flush=True)
+        stop = threading.Event()
+        def _stop(_sig, _frame):
+            stop.set()
+        signal.signal(signal.SIGTERM, _stop)
+        signal.signal(signal.SIGINT, _stop)
         try:
-            while True:
+            while not stop.is_set():
                 start = time.monotonic()
                 try:
                     # SMART and the trim timer move slowly and cost a D-Bus
@@ -1030,7 +1059,7 @@ def daemon():
                     previous = m
                 except (OSError, sqlite3.Error, RuntimeError, ValueError) as e:
                     print(f'Disk Pulse: {type(e).__name__}: {e}', flush=True)
-                time.sleep(max(0.2, 3-(time.monotonic()-start)))
+                stop.wait(max(0.2, 3-(time.monotonic()-start)))
         finally:
             if db is not None:
                 db.close()
@@ -1046,6 +1075,8 @@ def focus(pid, start):
     if not target:
         raise RuntimeError('No existing window or attached session for this process.')
     host = target.get('host', {})
+    if host.get('socket') and not owned_socket(host['socket']):
+        host = {}
     if host.get('kind') == 'herdr':
         for kind, pattern in [('workspace', r'w[\w-]{1,32}'), ('tab', r'w[\w-]{1,32}:t[\w-]{1,32}'), ('pane', r'w[\w-]{1,32}:p[\w-]{1,32}')]:
             value = host.get(kind, '')

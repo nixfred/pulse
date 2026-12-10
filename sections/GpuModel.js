@@ -78,6 +78,7 @@ function throttleName(key) {
 // a full card refuses the next load while sitting at 0% busy.
 function readout(g, mode) {
     if (!g || !g.warm) return '—'
+    if (g.asleep) return mode === 0 ? 'Asleep' : '—'
     if (mode === 1) return pct(g.memUsedPct)
     if (mode === 2) return temp(g.tempC)
     if (mode === 3) return watts(g.powerW)
@@ -90,6 +91,8 @@ function modeTag(mode) { return ['BUSY', 'VRAM', 'TEMP', 'POWER'][mode] || 'BUSY
 function health(g, stale) {
     if (stale || !g || !g.warm) return 'RECORDER OFFLINE'
     if (!g.present) return 'NO GPU FOUND'
+    if (g.asleep) return 'POWERED DOWN'
+    if (g.dozing) return 'ENTERING SLEEP'
     if (typeof g.memUsedPct === 'number' && g.memUsedPct >= 95) return 'VRAM IS FULL'
     if ((g.throttleActive || []).length) return 'BEING HELD BACK'
     if (typeof g.tempC === 'number' && g.tempC >= 87) return 'RUNNING HOT'

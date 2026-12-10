@@ -79,14 +79,35 @@ Item {
                 }
                 c.stroke();c.setLineDash([])
             }
+            if(pts.length>1){
+                var fillGrad=c.createLinearGradient(0,8,0,h)
+                fillGrad.addColorStop(0,Qt.alpha(root.tint,0.22))
+                fillGrad.addColorStop(1,Qt.alpha(root.tint,0.0))
+                c.fillStyle=fillGrad
+                var segStart=-1
+                function closeSeg(endIdx){
+                    if(segStart<0 || endIdx<=segStart) return
+                    c.lineTo(root.xFor(pts[endIdx][0]),h); c.lineTo(root.xFor(pts[segStart][0]),h); c.closePath(); c.fill()
+                }
+                for(var f=0;f<pts.length;f++){
+                    var pf=pts[f], vf=pf[1]
+                    if(vf===null||vf===undefined){ closeSeg(f-1); segStart=-1; continue }
+                    var xf=root.xFor(pf[0]), yf=yRate(vf)
+                    if(segStart<0 || pf[0]-pts[f-1][0]>root.historyData.bucket*2.5 || pf[7]!==pts[f-1][7]){
+                        closeSeg(f-1); segStart=f; c.beginPath(); c.moveTo(xf,yf)
+                    } else { c.lineTo(xf,yf) }
+                }
+                closeSeg(pts.length-1)
+            }
             trace(2,Qt.alpha(root.tint,0.28),1,yRate,false)
             trace(4,Qt.alpha(root.usedTint,0.7),1,yPct,true)
             trace(5,Qt.alpha(root.busyTint,0.85),1,yPct,false)
             trace(3,root.writeTint,1.4,yRate,false)
             trace(1,root.tint,2.2,yRate,false)
             if(pts.length){
-                var last=pts[pts.length-1]
-                c.fillStyle=root.tint;c.beginPath();c.arc(root.xFor(last[0]),yRate(last[1]||0),3,0,Math.PI*2);c.fill()
+                var last=pts[pts.length-1], lx=root.xFor(last[0]), ly=yRate(last[1]||0)
+                c.fillStyle=Qt.alpha(root.tint,0.28);c.beginPath();c.arc(lx,ly,6,0,Math.PI*2);c.fill()
+                c.fillStyle=root.tint;c.beginPath();c.arc(lx,ly,3,0,Math.PI*2);c.fill()
             }
             if(root.axesVisible){
                 c.fillStyle=root.axisText;c.textAlign='left';c.fillText(root.historyData.seconds===3600?'1 hour ago':root.historyData.seconds===86400?'24 hours ago':'7 days ago',x0,height-3)
@@ -97,7 +118,7 @@ Item {
     Rectangle {
         visible: root.hoverPoint !== null
         x: root.hoverPoint ? Math.max(root.leftAxis,Math.min(root.width-root.rightAxis,root.xFor(root.hoverPoint[0]))) : 0
-        y: 8; width: 1; height: parent.height-34; color: root.crosshair
+        y: 8; width: 1; height: Math.max(0, parent.height - (root.axesVisible ? 34 : 12)); color: root.crosshair
     }
     Rectangle {
         visible: root.hoverPoint !== null

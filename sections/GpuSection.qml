@@ -74,11 +74,17 @@ Item {
     property int range: 3600
     property bool chooseMode: false
     property string actionStatus: ''
+    onActionStatusChanged: if (actionStatus !== '') actionStatusExpiry.restart()
+    Timer { id: actionStatusExpiry; interval: 8000; onTriggered: root.actionStatus = '' }
     property real now: Date.now()/1000
     readonly property bool stale: !gpu.ts || now-gpu.ts > 15
     readonly property int mode: Model.clamp(setting('displayMode',0),0,3)
-    readonly property color tint: stale ? Commons.Color.muted : Model.ramp(gpu.busyPct, rampStops)
+    readonly property color tint: stale ? Commons.Color.muted : gpu.asleep ? Util.alpha(ink, 0.55) : Model.ramp(gpu.busyPct, rampStops)
     readonly property var cards: gpu.cards || []
+    readonly property var primaryCard: {
+        for (var i = 0; i < cards.length; i++) if (cards[i].id === gpu.primaryId) return cards[i]
+        return cards.length ? cards[0] : null
+    }
     readonly property var rows: gpu.hogs || []
     onRowsChanged: page=Math.min(page,Math.max(0,Math.ceil(rows.length/8)-1))
     readonly property var chart: histories[String(range)] || {points:[],seconds:range,now:now,bucket:15,count:0,peak:0}
@@ -107,6 +113,7 @@ Item {
     }
     function openLink(name) {
         if(actionProc.running) return
+        root.close()
         actionStatus='Opening '+name+' in your browser…'
         actionProc.command=['python3',helper,'visit','--link',name]
         actionProc.running=true
@@ -131,20 +138,19 @@ Item {
     }
     FileView {
         id:paletteFile
-        path:(Quickshell.env('XDG_CONFIG_HOME') || Quickshell.env('HOME')+'/.config')+'/omarchy/current/theme/colors.toml'
+        path:Quickshell.env('HOME')+'/.local/state/omarchy/current/theme/colors.toml'
         watchChanges:true; printErrors:false
         onFileChanged:reload()
         onLoaded:{root.palette=text()}
+        onLoadFailed:{root.palette=''}
     }
-    Connections {
-        target:Commons.Color
-        function onBackgroundChanged() {paletteFile.reload()}
-        function onAccentChanged() {paletteFile.reload()}
-    }
-    Timer { interval:1000; repeat:true; running:true; onTriggered:root.now=Date.now()/1000 }
+    readonly property string themeSignature: String(Commons.Color.background)+String(Commons.Color.foreground)+String(Commons.Color.accent)+String(Commons.Color.urgent)
+    onThemeSignatureChanged: paletteFile.reload()
+    Timer { interval:3000; repeat:true; running:true; onTriggered:{root.now=Date.now()/1000; if(root.stale)snapshotFile.reload()} }
     Process {
         id:actionProc
-        stdout:StdioCollector{onStreamFinished:{try{var r=JSON.parse(text());root.actionStatus=r.error||r.message||''}catch(e){root.actionStatus=''}}}
+        stdout:StdioCollector{onStreamFinished:{try{var r=JSON.parse(text);root.actionStatus=r.error||r.message||'Done';if(!r.error && r.message && r.message.indexOf('Focused ')===0)root.close()}catch(e){root.actionStatus='Action could not complete.'}}}
+        onExited:function(code){if(code!==0 && root.actionStatus.indexOf('…')>=0)root.actionStatus='Action could not complete.'}
     }
 
     // ---- summary surface ----------------------------------------------
@@ -156,6 +162,8 @@ Item {
     readonly property string sectionBlurb: 'Your graphics, in motion.'
     readonly property int modeCount: 4
     readonly property string modeHint: 'Choose what lives beside the die. One decimal.'
+    function modeTitle(index) { return (index+1)+'.  '+Model.modeName(index) }
+    function modeReading(index) { return Model.readout(root.gpu,index) }
     function modeLabel(index) { return (index+1)+'.  '+Model.modeName(index)+'   ·   '+Model.readout(root.gpu,index) }
     readonly property var constraints: Constraints.gpu(root.gpu, root.stale)
     readonly property var topConstraint: Constraints.leading(root.constraints)
@@ -181,9 +189,9 @@ Item {
     }
 
     readonly property string headline: root.stale ? '—' : Model.readout(root.gpu, root.mode)
-    readonly property string tag: Model.modeTag(root.mode)
-    property Component barChip: Component { GpuChip {compact:true;busy:root.gpu.busyPct || 0;vram:root.gpu.memUsedPct || 0;tint:root.barTint;memTint:root.memTint;body:root.barTransparent?'transparent':Commons.Color.background;glint:root.barInk;animate:!root.stale && root.setting('animated',true)} }
-    property Component cardChip: Component { GpuChip {width:88;height:88;busy:root.gpu.busyPct || 0;vram:root.gpu.memUsedPct || 0;tint:root.tint;memTint:root.memTint;body:Commons.Color.popups.background;glint:root.ink;animate:root.cardLive} }
+    readonly property string tag: root.gpu.asleep ? 'ASLEEP' : Model.modeTag(root.mode)
+    property Component barChip: Component { GpuChip {compact:true;busy:root.gpu.busyPct || 0;vram:root.gpu.memUsedPct || 0;asleep:!!root.gpu.asleep;tint:root.barTint;memTint:root.memTint;body:root.barTransparent?'transparent':Commons.Color.background;glint:root.barInk;animate:!root.stale && root.setting('animated',true)} }
+    property Component cardChip: Component { GpuChip {width:88;height:88;busy:root.gpu.busyPct || 0;vram:root.gpu.memUsedPct || 0;asleep:!!root.gpu.asleep;tint:root.tint;memTint:root.memTint;body:Commons.Color.popups.background;glint:root.ink;animate:root.cardLive} }
     property Component cardGraph: Component { GpuHistoryGraph {axesVisible:false;historyData:root.chart;tint:root.tint;heat:root.heat;memTint:root.memTrace;ink:root.ink;surface:Commons.Color.popups.background} }
 
     component Label: Text {
@@ -249,15 +257,15 @@ Item {
                 Rectangle {
                     width:parent.width;height:170;radius:16;border.color:Qt.alpha(root.tint,0.45)
                     gradient:Gradient {GradientStop{position:0;color:Qt.alpha(root.tint,0.13)}GradientStop{position:1;color:root.card}}
-                    GpuChip {x:12;y:5;width:160;height:160;busy:root.gpu.busyPct || 0;vram:root.gpu.memUsedPct || 0;tint:root.tint;memTint:root.memTint;body:Commons.Color.popups.background;glint:root.ink;animate:root.opened && !root.stale && root.setting('animated',true)}
+                    GpuChip {x:12;y:5;width:160;height:160;busy:root.gpu.busyPct || 0;vram:root.gpu.memUsedPct || 0;asleep:!!root.gpu.asleep;tint:root.tint;memTint:root.memTint;body:Commons.Color.popups.background;glint:root.ink;animate:root.opened && root.tab===0 && !root.stale && root.setting('animated',true)}
                     Column {x:188;y:20;spacing:6
-                        Label{text:root.gpu.present===false?'NO GPU DETECTED':'GRAPHICS BUSY';font.pixelSize:11;font.letterSpacing:2}
+                        Label{text:root.gpu.present===false?'NO GPU DETECTED':root.gpu.asleep?'RUNTIME D3 STANDBY':'GRAPHICS BUSY';font.pixelSize:11;font.letterSpacing:2}
                         Row {spacing:10
-                            Heading{text:root.stale?'—':Model.pct(root.gpu.busyPct);font.pixelSize:44}
-                            Label{text:root.stale?'':'busy';font.pixelSize:13;anchors.bottom:parent.bottom;anchors.bottomMargin:10}
+                            Heading{text:root.stale?'—':root.gpu.asleep?'Asleep':Model.pct(root.gpu.busyPct);font.pixelSize:44}
+                            Label{text:root.stale||root.gpu.asleep?'':'busy';font.pixelSize:13;anchors.bottom:parent.bottom;anchors.bottomMargin:10}
                         }
-                        Label{width:root.width-220;elide:Text.ElideRight;text:(root.gpu.name||'—')+(root.gpu.count>1?'  ·  +'+(root.gpu.count-1)+' more':'');font.pixelSize:12}
-                        Label{width:root.width-220;elide:Text.ElideRight;text:root.gpu.driver?'Driver '+root.gpu.driver+'  ·  '+Model.vendorName(root.gpu.vendor):Model.vendorName(root.gpu.vendor);font.pixelSize:10}
+                        Label{width:Math.max(240,root.width-410);elide:Text.ElideRight;text:(root.gpu.name||'—')+(root.gpu.count>1?'  ·  +'+(root.gpu.count-1)+' more':'');font.pixelSize:12}
+                        Label{width:Math.max(240,root.width-410);elide:Text.ElideRight;text:root.gpu.driver?'Driver '+root.gpu.driver+'  ·  '+Model.vendorName(root.gpu.vendor):Model.vendorName(root.gpu.vendor);font.pixelSize:10}
                     }
                     Column {anchors.right:parent.right;anchors.rightMargin:18;y:20;spacing:4;width:190
                         Heading{text:root.health;font.pixelSize:13;horizontalAlignment:Text.AlignRight;width:parent.width;wrapMode:Text.WordWrap}
@@ -265,7 +273,7 @@ Item {
                     }
                 }
                 Row {width:parent.width;spacing:10
-                    Stat{width:(parent.width-30)/4;height:90;label:'VIDEO MEMORY';value:Model.pct(root.gpu.memUsedPct);hint:Model.size(root.gpu.memUsed)+' of '+Model.size(root.gpu.memTotal)}
+                    Stat{width:(parent.width-30)/4;height:90;label:'VIDEO MEMORY';value:Model.pct(root.gpu.memUsedPct);hint:root.gpu.memUnified?Model.size(root.gpu.memUsed)+' of '+Model.size(root.gpu.memTotal)+' · unified':Model.size(root.gpu.memUsed)+' of '+Model.size(root.gpu.memTotal)}
                     Stat{width:(parent.width-30)/4;height:90;label:'POWER';value:Model.watts(root.gpu.powerW);hint:root.gpu.powerLimitW&&root.gpu.powerPct!==null&&root.gpu.powerPct!==undefined?Math.round(root.gpu.powerPct)+'% of a '+Math.round(root.gpu.powerLimitW)+' W limit':root.gpu.powerLimitW?'limit '+Math.round(root.gpu.powerLimitW)+' W':'no limit reported'}
                     Stat{width:(parent.width-30)/4;height:90;label:'CLOCK';value:Model.mhz(root.gpu.clockSmMhz);hint:root.gpu.clockSmMaxMhz&&root.gpu.clockPct!==null&&root.gpu.clockPct!==undefined?Math.round(root.gpu.clockPct)+'% of '+Model.mhz(root.gpu.clockSmMaxMhz):root.gpu.clockSmMaxMhz?'peak '+Model.mhz(root.gpu.clockSmMaxMhz):'peak unknown'}
                     Stat{width:(parent.width-30)/4;height:90;label:'STATE';value:root.gpu.asleep?'Asleep':root.gpu.dozing?'Idle':Model.pstate(root.gpu.pstate);hint:root.gpu.asleep?'powered down · not being woken':root.gpu.dozing?'letting it power down':(root.gpu.throttleActive||[]).length?'held back · '+(root.gpu.throttleActive||[]).length+' reason(s)':'nothing holding it back'}
@@ -365,13 +373,13 @@ Item {
                     Stat{width:(mainColumn.width-10*(root.labColumns-1))/root.labColumns;height:80;valueSize:17;label:'ADAPTER';value:Model.vendorName(root.gpu.vendor)||'—';hint:root.gpu.name||'no adapter'}
                     Stat{width:(mainColumn.width-10*(root.labColumns-1))/root.labColumns;height:80;valueSize:17;label:'DRIVER';value:root.gpu.driver||'—';hint:root.gpu.vendor==='nvidia'?'through NVML':'through sysfs'}
                     Stat{width:(mainColumn.width-10*(root.labColumns-1))/root.labColumns;height:80;valueSize:17;label:'BUSY';value:Model.pct(root.gpu.busyPct);hint:'share of the last sample'}
-                    Stat{width:(mainColumn.width-10*(root.labColumns-1))/root.labColumns;height:80;valueSize:17;label:'VIDEO MEMORY';value:Model.pct(root.gpu.memUsedPct);hint:Model.size(root.gpu.memUsed)+' of '+Model.size(root.gpu.memTotal)}
+                    Stat{width:(mainColumn.width-10*(root.labColumns-1))/root.labColumns;height:80;valueSize:17;label:'VIDEO MEMORY';value:Model.pct(root.gpu.memUsedPct);hint:root.gpu.memUnified?Model.size(root.gpu.vramUsed)+'/'+Model.size(root.gpu.vramTotal)+' + GTT '+Model.size(root.gpu.gttUsed):Model.size(root.gpu.memUsed)+' of '+Model.size(root.gpu.memTotal)}
                     Stat{width:(mainColumn.width-10*(root.labColumns-1))/root.labColumns;height:80;valueSize:17;label:'TEMPERATURE';value:Model.temp(root.gpu.tempC);hint:'silicon'}
                     Stat{width:(mainColumn.width-10*(root.labColumns-1))/root.labColumns;height:80;valueSize:17;label:'POWER';value:Model.watts(root.gpu.powerW);hint:root.gpu.powerLimitW?'limit '+Math.round(root.gpu.powerLimitW)+' W':'limit not reported'}
                     Stat{width:(mainColumn.width-10*(root.labColumns-1))/root.labColumns;height:80;valueSize:17;label:'CORE CLOCK';value:Model.mhz(root.gpu.clockSmMhz);hint:'peak '+Model.mhz(root.gpu.clockSmMaxMhz)}
                     Stat{width:(mainColumn.width-10*(root.labColumns-1))/root.labColumns;height:80;valueSize:17;label:'FAN';value:root.gpu.fanPct===null||root.gpu.fanPct===undefined?'—':Model.whole(root.gpu.fanPct);hint:root.gpu.fanPct===null||root.gpu.fanPct===undefined?'not reported on this card':'of full speed'}
                     Stat{width:(mainColumn.width-10*(root.labColumns-1))/root.labColumns;height:80;valueSize:17;label:'POWER STATE';value:Model.pstate(root.gpu.pstate);hint:'P0 is flat out'}
-                    Stat{width:(mainColumn.width-10*(root.labColumns-1))/root.labColumns;height:80;valueSize:17;label:'PCIE LINK';value:root.cards.length&&root.cards[0].pcieWidth&&root.cards[0].pcieGen?'gen '+root.cards[0].pcieGen+' x'+root.cards[0].pcieWidth:'—';hint:'drops when idle to save power'}
+                    Stat{width:(mainColumn.width-10*(root.labColumns-1))/root.labColumns;height:80;valueSize:17;label:'PCIE LINK';value:root.primaryCard&&root.primaryCard.pcieWidth&&root.primaryCard.pcieGen?'gen '+root.primaryCard.pcieGen+' x'+root.primaryCard.pcieWidth:'—';hint:'drops when idle to save power'}
                     Stat{width:(mainColumn.width-10*(root.labColumns-1))/root.labColumns;height:80;valueSize:17;label:'ENCODER';value:root.gpu.encoderPct===null||root.gpu.encoderPct===undefined?'—':Model.whole(root.gpu.encoderPct);hint:'video encode engine'}
                     Stat{width:(mainColumn.width-10*(root.labColumns-1))/root.labColumns;height:80;valueSize:17;label:'ADAPTERS';value:String(root.gpu.count||0);hint:root.cards.length>1?'discrete leads the readings':'one adapter'}
                 }
@@ -400,7 +408,7 @@ Item {
                 Rectangle {
                     width:parent.width;height:132;radius:16;border.color:Qt.alpha(root.tint,0.45)
                     gradient:Gradient {GradientStop{position:0;color:Qt.alpha(root.tint,0.13)}GradientStop{position:1;color:root.card}}
-                    GpuChip {x:14;y:6;width:120;height:120;busy:root.gpu.busyPct || 0;vram:root.gpu.memUsedPct || 0;tint:root.tint;memTint:root.memTint;body:Commons.Color.background;glint:root.ink;animate:false}
+                    GpuChip {x:14;y:6;width:120;height:120;busy:root.gpu.busyPct || 0;vram:root.gpu.memUsedPct || 0;asleep:!!root.gpu.asleep;tint:root.tint;memTint:root.memTint;body:Commons.Color.popups.background;glint:root.ink;animate:false}
                     Column {x:150;y:24;spacing:6
                         Heading{text:'GPU PULSE';font.pixelSize:22;font.letterSpacing:3}
                         Label{text:'Your graphics, in motion.';font.pixelSize:11}

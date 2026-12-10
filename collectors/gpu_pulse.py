@@ -29,11 +29,15 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import sqlite3
 import subprocess
+import tempfile
+import threading
 import time
 
-STATE = Path(os.environ.get('XDG_STATE_HOME') or str(Path.home() / '.local/state')) / 'gpu-pulse'
+_state_home = os.environ.get('XDG_STATE_HOME', '')
+STATE = (Path(_state_home) if os.path.isabs(_state_home) else Path.home() / '.local/state') / 'gpu-pulse'
 LINKS = {'repo': 'https://github.com/nixfred/pulse',
          'author': 'https://nixfred.com'}
 
@@ -334,6 +338,16 @@ def intel_cards():
     return cards
 
 
+def sysfs_driver(device):
+    link = os.path.join(device, 'driver')
+    if not os.path.islink(link):
+        return ''
+    try:
+        return os.path.basename(os.path.realpath(link))
+    except OSError:
+        return ''
+
+
 def intel_sample(card, previous):
     """Busy from the complement of rc6 deep-idle residency, plus gt clocks."""
     now = time.time()
@@ -357,6 +371,7 @@ def intel_sample(card, previous):
     return {
         'vendor': 'intel',
         'name': 'Intel integrated graphics',
+        'driver': sysfs_driver(os.path.join(card['path'], 'device')) or 'i915',
         'busyPct': busy,
         'busyMethod': 'rc6 residency',
         'clockSmMhz': tiles[0]['mhz'] if tiles else None,
@@ -422,6 +437,7 @@ def amd_sample(card):
     return {
         'vendor': 'amd',
         'name': read_text(os.path.join(device, 'product_name')) or 'AMD graphics',
+        'driver': sysfs_driver(device) or 'amdgpu',
         'busyPct': read_int(os.path.join(device, 'gpu_busy_percent')),
         'memTotal': total,
         'memUsed': used,
@@ -732,7 +748,9 @@ def sample_cards(previous):
     for index, path in enumerate(AMD):
         card = amd_sample(path)
         card['id'] = 'amd:%d' % index
-        card['discrete'] = True
+        # An AMD APU uses unified memory (carve-out + GTT) and is integrated,
+        # not discrete; only discrete Radeon cards should claim discrete status.
+        card['discrete'] = not bool(card.get('memUnified'))
         cards.append(card)
     for index, card_paths in enumerate(INTEL):
         key = 'intel:%d' % index
@@ -790,12 +808,16 @@ def metrics(previous=None):
         'reason': '' if cards else (NVML.reason or 'no GPU found on this machine'),
         'vendor': primary.get('vendor', ''),
         'name': primary.get('name', ''),
-        'driver': LAST_DRIVER,
+        'driver': LAST_DRIVER if primary.get('vendor') == 'nvidia' else (primary.get('driver') or LAST_DRIVER),
         'busyPct': primary.get('busyPct'),
         'memUsedPct': primary.get('memUsedPct'),
         'memUsed': primary.get('memUsed'),
         'memTotal': primary.get('memTotal'),
         'memUnified': bool(primary.get('memUnified')),
+        'vramUsed': primary.get('vramUsed'),
+        'vramTotal': primary.get('vramTotal'),
+        'gttUsed': primary.get('gttUsed'),
+        'gttTotal': primary.get('gttTotal'),
         'tempC': primary.get('tempC'),
         'powerW': primary.get('powerW'),
         'powerLimitW': primary.get('powerLimitW'),
@@ -851,9 +873,15 @@ def history(db, seconds, now=None):
 
 def atomic(name, value):
     path = STATE / name
-    tmp = path.with_suffix('.tmp')
-    tmp.write_text(json.dumps(value, separators=(',', ':'), ensure_ascii=True))
-    tmp.replace(path)
+    payload = json.dumps(value, separators=(',', ':'), ensure_ascii=True, allow_nan=False)
+    fd, filename = tempfile.mkstemp(prefix='.' + name + '.', suffix='.tmp', dir=STATE)
+    tmp = Path(filename)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            stream.write(payload)
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 # ---- demand-driven process scanning ---------------------------------------
@@ -945,29 +973,38 @@ def daemon():
         last_history = last_procs = 0
         was_wanted = False
         rows = []
-        while True:
-            start = time.monotonic()
-            try:
-                m = metrics(previous)
-                if m['warm'] and m['present'] and start - last_history >= 15:
-                    record(db, m)
-                    atomic('history.json',
-                           {str(s): history(db, s, m['ts']) for s in (3600, 86400, 604800)})
-                    last_history = start
-                wanted = processes_wanted()
-                if wanted and (start - last_procs >= 9 or not was_wanted):
-                    rows = hogs(m['cards'])
-                    last_procs = start
-                elif not wanted:
-                    rows = []
-                was_wanted = wanted
-                m['hogs'] = rows
-                if m['warm']:
-                    atomic('snapshot.json', m)
-                previous = m
-            except (OSError, sqlite3.Error, RuntimeError, ValueError) as e:
-                print('GPU Pulse: %s: %s' % (type(e).__name__, e), flush=True)
-            time.sleep(max(0.2, 3 - (time.monotonic() - start)))
+        stop = threading.Event()
+        def _stop(_sig, _frame):
+            stop.set()
+        signal.signal(signal.SIGTERM, _stop)
+        signal.signal(signal.SIGINT, _stop)
+        try:
+            while not stop.is_set():
+                start = time.monotonic()
+                try:
+                    m = metrics(previous)
+                    if m['warm'] and m['present'] and start - last_history >= 15:
+                        record(db, m)
+                        atomic('history.json',
+                               {str(s): history(db, s, m['ts']) for s in (3600, 86400, 604800)})
+                        last_history = start
+                    wanted = processes_wanted()
+                    if wanted and (start - last_procs >= 9 or not was_wanted):
+                        rows = hogs(m['cards'])
+                        last_procs = start
+                    elif not wanted:
+                        rows = []
+                    was_wanted = wanted
+                    m['hogs'] = rows
+                    if m['warm']:
+                        atomic('snapshot.json', m)
+                    previous = m
+                except (OSError, sqlite3.Error, RuntimeError, ValueError) as e:
+                    print('GPU Pulse: %s: %s' % (type(e).__name__, e), flush=True)
+                stop.wait(max(0.2, 3 - (time.monotonic() - start)))
+        finally:
+            pause_nvml()
+            db.close()
 
 
 def focus(pid, start):
@@ -1005,9 +1042,9 @@ def main():
     parser.add_argument('--link', choices=sorted(LINKS))
     args = parser.parse_args()
     os.umask(0o077)
-    STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
     try:
         if args.action == 'daemon':
+            STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
             daemon()
             return
         if args.action == 'snapshot':

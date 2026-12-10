@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install Pulse: the merged CPU, RAM, Disk and Network widget.
+"""Install Pulse: the merged CPU, RAM, Disk, Network and GPU widget.
 
 Adapted from Disk Pulse's installer, which this plugin absorbed. The shape is
 the same — validate first, keep a rollback copy, publish atomically, place the
@@ -9,7 +9,7 @@ it — with two differences the merge forces:
   * the payload is a directory tree (Panel.qml plus sections/ and collectors/),
     not a flat list of files, so it is staged and swapped rather than copied
     file by file;
-  * there are four user services, not one, because the four collectors were
+  * there are five user services, not one, because the collectors were
     deliberately left alone. Nothing about the merge touched how they record,
     so seven days of history survives it.
 """
@@ -150,8 +150,11 @@ def retire_superseded():
     own installers stay where they are, so going back is one enable away.
     """
     for plugin in SUPERSEDED:
-        subprocess.run(['omarchy-shell', '-q', 'shell', 'setPluginEnabled', plugin, 'false'],
-                       capture_output=True, timeout=10, check=False)
+        try:
+            subprocess.run(['omarchy-shell', '-q', 'shell', 'setPluginEnabled', plugin, 'false'],
+                           capture_output=True, timeout=10, check=False)
+        except (OSError, subprocess.SubprocessError):
+            break
 
 
 def stage(source, staging):
@@ -358,7 +361,8 @@ def main():
         # is edited directly, re-read at the moment of writing so a setting
         # saved while the files were being copied is kept.
         if not place_through_shell():
-            atomic_write(config, update_layout(config.read_bytes()), config_mode)
+            current = config.read_bytes() if config.exists() else b'{}'
+            atomic_write(config, update_layout(current), config_mode)
     except Exception:
         unpublish()
         print('Install did not complete; the previous release was put back. '

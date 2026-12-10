@@ -3,9 +3,84 @@
 The version lives in `manifest.json`. Every release bumps it, adds an entry
 here, and is tagged `vX.Y.Z`: a fix bumps the patch, a new capability the minor.
 
-## Unreleased
+## 1.4.0 - 2026-12-10
+
+### Added
+- **Cockpit visual polish across Overview, Constraints, Chooser and header.**
+  - Crisp ECG telemetry mark and live `v1.4.0` version badge in the panel
+    header, alongside a dynamic non-overflowing verdict pill.
+  - Live per-domain status LED dots on every domain tab (`CPU`, `RAM`, `Disk`,
+    `Network`, `GPU`) plus a quiet `5/5 live · up ...` vital readout in the nav
+    bar.
+  - Upgraded Overview cards with directional tint washes, non-blocking
+    `HoverHandler` lift (preserving sparkline hover inspection), `PINNED` /
+    `BOTTLENECK` / `ON BAR` / `OFFLINE` badges, calibrated 0–1 pressure bars,
+    and framed scope wells.
+  - Subtle vertical gradient area fills and luminous endpoint halos under all
+    five history traces (`CPU`, `RAM`, `Disk`, `Network`, `GPU`).
+  - Five-domain comparative severity strip at the top of Constraints, clickable
+    right into each domain.
+  - Right-click Chooser now right-aligns live values in its trailing column so
+    every readout scans cleanly.
+  - Direct keyboard page jump (`1`–`9`) in addition to `←` / `→` and `Esc`
+    (automatically suspended while typing a Wi-Fi passphrase).
+  - Powered-down D3 standby visuals for sleeping hybrid GPUs (`GpuChip` standby
+    crescent, `POWERED DOWN` health status, informational `asleep (D3)` row in
+    Constraints), plus unified carve-out + GTT hints on AMD APUs.
+
+### Performance
+- **Net Pulse talker scanning is now demand-driven.** `net_pulse.py` previously
+  ran `ss -tunpH`, walked `/proc`, and called `hyprctl clients -j` every 9 s
+  even while the panel was closed, making it the busiest of the five daemons.
+  It now follows the same `want-processes` contract as the other four
+  collectors and scans only while the Talkers or Network lab tab is open.
+- **Remote mount probes are cached for 30 seconds.** `disk_pulse.py` no longer
+  spawns `statvfs` threads against every NFS, CIFS, rclone and SSHFS mount
+  every 3 seconds, letting `x-systemd.idle-timeout` automounts breathe and
+  preventing shutdown hangs in uninterruptible sleep.
 
 ### Fixed
+- **GPU theme palette and action handling** (`sections/GpuSection.qml`):
+  - `paletteFile` pointed at `~/.config/omarchy/current/theme/colors.toml`
+    (which does not exist) instead of
+    `~/.local/state/omarchy/current/theme/colors.toml`, stranding the GPU ramp
+    on built-in defaults across theme switches.
+  - `StdioCollector` parsed `text()` as a function instead of the `text` string
+    property, silently breaking focus status replies and auto-close on click.
+  - Hero `GpuChip` no longer animates while hidden on non-Overview tabs; the
+    stale timer now matches the 3 s interval and reloads when offline; PCIe
+    link now reads the primary card instead of always `cards[0]`.
+- **Overview sparkline hover crosshairs** (`CpuHistoryGraph`,
+  `RamHistoryGraph`, `GpuHistoryGraph`, `DiskHistoryGraph`, `NetHistoryGraph`):
+  hover coordinate math and crosshair heights hardcoded the full-axis gutter
+  even when `axesVisible` was false on Overview, shifting crosshairs by 38 px.
+  `GpuHistoryGraph` also skips the endpoint dot when the latest busy sample is
+  null.
+- **Overview text overflow and row width math** (`sections/OverviewPage.qml`):
+  long verdicts (such as `CLEAR PATH TO THE INTERNET`) and constraint labels
+  could bleed over the start of the sparkline, and the row width miscounted
+  spacing gaps. All labels are now width-bounded with elision and exact gap
+  math.
+- **Network section fixes** (`sections/NetSection.qml`): removed a
+  `ReferenceError` on tab change (`panel`/`scroller` out of scope), wired
+  `manifest.json` fallback instead of a hardcoded version string, fixed a
+  Wi-Fi toggle status message race, gave Wi-Fi stat tiles enough height so
+  three lines never clip, and stopped About's `NetChip` from animating.
+- **Installer edge cases** (`install.py`): a fresh install with no `shell.json`
+  no longer crashes on fallback layout write, and `retire_superseded()` no
+  longer aborts headless installs when `omarchy-shell` is absent.
+- **Collector hardening across all five daemons**: clean `SIGTERM`/`SIGINT`
+  shutdown closing SQLite WAL and NVML cleanly, `TimeoutStopSec=5` on
+  `disk-pulse.service`, `os.path.isabs` checks on `XDG_STATE_HOME`, atomic
+  `mkstemp` writes with `allow_nan=False`, `owned_socket()` verification on
+  Herdr/tmux sockets, ping pipe/timeout reaping in `net_pulse.py`, AMD APUs
+  marked integrated (`discrete: false`) instead of discrete, and kernel driver
+  names reported for AMD/Intel cards.
+- **Panel polish and copy consistency**: section-level `actionStatus` lines now
+  expire after 8 seconds, `verdictPill` elides cleanly instead of overflowing
+  its width, `CpuSection` guards null cpufreq fields and uses popup surface
+  fill on hero/About chips, and `manifest.json`, `AboutPage.qml`,
+  `RamSection.qml`, and `README.md` reflect all five domains accurately.
 - **An AMD APU no longer reads "VRAM FULL" while most of its memory is free.**
   On an integrated Radeon, `mem_info_vram_*` is only the BIOS carve-out (512 MiB
   to a few GiB). The driver keeps allocating from GTT, system RAM the GPU maps,
