@@ -3,6 +3,52 @@
 The version lives in `manifest.json`. Every release bumps it, adds an entry
 here, and is tagged `vX.Y.Z`: a fix bumps the patch, a new capability the minor.
 
+## 1.4.1 - 2026-12-12
+
+### Fixed
+- **False captive portal alert on `unknown` connectivity (`sections/Constraints.js`).**
+  NetworkManager reports `unknown` when connectivity checks are disabled or before
+  the first check completes. `Constraints.net()` now raises `captive` (`NETWORK · PARTIAL`)
+  only for `portal`, `limited`, and `none`, matching `NetModel.healthLabel()`.
+- **ICMP timeout sentinels skewing median latency (`sections/Constraints.js`).**
+  `median()` now drops negative timeout sentinels (`-1`) emitted by `net_pulse.py`
+  so dropped packets cannot drag median RTT artificially toward zero.
+- **ICMP-filtered paths falsely pinning `NETWORK · LOSS` (`sections/Constraints.js`).**
+  Packet loss stays live on genuinely lossy links (including idle Wi-Fi), but is
+  discounted to informational when contradicted by clean TCP flow (`<1%` retransmits
+  at active segment rates) or full HTTP connectivity with 100% ICMP block.
+- **RAM history chart plotting zram fill as disk swap (`collectors/ram_pulse.py`,
+  `sections/RamSection.qml`, `sections/RamHistoryGraph.qml`).**
+  `record()` now computes disk-backed swap percentage excluding `zram` devices,
+  matching `Constraints.js`, and labels the history trace `Disk swap` while keeping
+  the live `SWAP + ZRAM` card unchanged.
+- **Static EFI stub partitions falsely triggering `DISK · LOW SPACE` (`sections/Constraints.js`).**
+  `othermount` now ignores `/boot/efi`, `/efi`, and non-`/boot` firmware volumes
+  under 512 MiB while continuing to monitor `/boot` (including `vfat` `/boot` ESPs
+  used on Omarchy).
+- **Percent-encoded plugin paths breaking actions and version badges (`Panel.qml`,
+  `sections/*Section.qml`).**
+  All helper script paths and `manifest.json` `FileView` paths now pass through
+  `decodeURIComponent(...)`.
+- **Non-absolute `XDG_STATE_HOME` divergence (`sections/CpuModel.js`, `NetModel.js`,
+  `GpuModel.js`, and sections).**
+  CPU, Network, and GPU sections now enforce the same leading-`/` check as Disk,
+  RAM, and all five Python collectors.
+- **Thermal zone fallback priority (`collectors/cpu_pulse.py`).**
+  When hwmon does not report a package temperature, `temperatures()` now prefers
+  `x86_pkg_temp` / `cpu-thermal` over lower-numbered `acpitz` motherboard zones.
+- **IPv6 link-local gateway pings (`collectors/net_pulse.py`).**
+  `ping_target()` now preserves `%zone` identifiers, attaches `%<iface>` for bare
+  `fe80::` gateways, and passes `--` before the target in `ping`.
+- **History graph hover bounds and GPU axis clarity (`sections/*HistoryGraph.qml`,
+  `sections/GpuSection.qml`).**
+  All history graphs now bounds-check `hoverIndex` through `hoverPoint` (fixing a
+  transient undefined-index race in `RamHistoryGraph.qml`), and `GpuHistoryGraph`
+  now uses a unitless 0–100 axis with a `temp (°C)` legend matching CPU.
+- **Honest network disclosure on About (`sections/AboutPage.qml`).**
+  Updated the `LEAVES THE BOX` card to note local-only telemetry with the ICMP
+  ping probe and opt-in public IP check.
+
 ## 1.4.0 - 2026-12-10
 
 ### Added

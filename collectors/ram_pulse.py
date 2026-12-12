@@ -436,12 +436,26 @@ def db_open():
 
 _BOOT_ID = ''
 
+def disk_swap_pct(m):
+    """Percent of disk-backed swap in use, excluding zram compressed RAM."""
+    swaps = m.get('swaps')
+    if swaps:
+        disk_total = 0
+        disk_used = 0
+        for s in swaps:
+            if 'zram' in str(s.get('name', '')):
+                continue
+            disk_total += int(s.get('total') or 0)
+            disk_used += int(s.get('used') or 0)
+        return 100.0 * disk_used / disk_total if disk_total > 0 else 0.0
+    return 100.0 * m['swapUsed'] / m['swapTotal'] if m.get('swapTotal') else 0.0
+
 def record(db, m):
     global _BOOT_ID
     boot = _BOOT_ID or read('/proc/sys/kernel/random/boot_id').strip()
     if boot:
         _BOOT_ID = boot
-    db.execute('INSERT OR REPLACE INTO samples (ts,used,swap,psi,total,boot) VALUES (?,?,?,?,?,?)', (m['ts'], m['usedPct'], 100*m['swapUsed']/m['swapTotal'] if m['swapTotal'] else 0, m['psi'].get('some', {}).get('avg10', 0), m['total'], boot))
+    db.execute('INSERT OR REPLACE INTO samples (ts,used,swap,psi,total,boot) VALUES (?,?,?,?,?,?)', (m['ts'], m['usedPct'], disk_swap_pct(m), m['psi'].get('some', {}).get('avg10', 0), m['total'], boot))
     db.execute('DELETE FROM samples WHERE ts < ?', (m['ts']-7*86400,))
     db.commit()
 

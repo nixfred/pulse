@@ -168,3 +168,6 @@ function readout(m, mode) {
 }
 function modeName(mode) { return ['% busy', '% idle', 'Temperature', 'Clock speed'][mode] || '% busy' }
 function modeTag(mode) { return ['BUSY', 'IDLE', 'PACKAGE', 'CLOCK'][mode] || 'BUSY' }
+// XDG requires an absolute path; a relative one would resolve against
+// whichever working directory the recorder and the panel each happen to have.
+function stateDir(home, xdg) { return (xdg && xdg.charAt(0) === '/' ? xdg : home+'/.local/state')+'/cpu-pulse' }

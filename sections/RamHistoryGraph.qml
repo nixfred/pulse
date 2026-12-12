@@ -22,6 +22,7 @@ Item {
     readonly property int gutter: axesVisible ? 38 : 0
     readonly property int foot: axesVisible ? 26 : 4
     readonly property var points: historyData.points || []
+    readonly property var hoverPoint: hoverIndex >= 0 && hoverIndex < points.length ? points[hoverIndex] : null
     function plotWidth() { return Math.max(1, width - gutter) }
     // History keeps landing every 15s while the dashboard is closed. Painting
     // for it then is wasted; the graph catches up when it becomes visible.
@@ -93,20 +94,20 @@ Item {
         }
     }
     Rectangle {
-        visible: root.hoverIndex >= 0
-        x: root.hoverIndex >= 0 ? Math.max(0,Math.min(root.plotWidth(),(root.points[root.hoverIndex][0]-(root.historyData.now-root.historyData.seconds))/root.historyData.seconds*root.plotWidth())) : 0
+        visible: root.hoverPoint !== null
+        x: root.hoverPoint ? Math.max(0,Math.min(root.plotWidth(),(root.hoverPoint[0]-(root.historyData.now-root.historyData.seconds))/root.historyData.seconds*root.plotWidth())) : 0
         y: 8; width: 1; height: Math.max(0, parent.height - root.foot - 8); color: root.crosshair
     }
     Rectangle {
-        visible: root.hoverIndex >= 0
+        visible: root.hoverPoint !== null
         anchors.top: parent.top; anchors.horizontalCenter: parent.horizontalCenter
         width: hoverText.implicitWidth+20; height: 27; radius: 7; color:root.hoverBackground;border.color:root.hoverBorder
         Text {
             id: hoverText; anchors.centerIn:parent; color:root.hoverForeground;font.family:root.fontFamily;font.pixelSize:11
             text: {
-                if(root.hoverIndex<0) return ''
-                var p=root.points[root.hoverIndex]
-                return Qt.formatDateTime(new Date(p[0]*1000),'ddd h:mm AP')+'  ·  RAM '+Model.pct(p[1])+'  ·  Swap '+Model.pct(p[3])
+                var p=root.hoverPoint
+                if(!p) return ''
+                return Qt.formatDateTime(new Date(p[0]*1000),'ddd h:mm AP')+'  ·  RAM '+Model.pct(p[1])+'  ·  Disk swap '+Model.pct(p[3])
             }
         }
     }

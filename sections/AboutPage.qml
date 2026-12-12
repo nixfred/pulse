@@ -202,8 +202,8 @@ Item {
                 width: (parent.width - 30) / 4
                 height: 91
                 label: 'LEAVES THE BOX'
-                value: 'nothing'
-                hint: 'no network calls, no telemetry'
+                value: 'no telemetry'
+                hint: 'local only · ICMP probe + opt-in IP check'
             }
         }
 

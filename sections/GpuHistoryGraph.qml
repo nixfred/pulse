@@ -1,9 +1,8 @@
 import QtQuick
 import "GpuModel.js" as Model
 
-// Busy, its bucket peak, VRAM and temperature over time. Four traces on one
-// 0-100 axis, which works because every one of them is already a percentage of
-// something the card cannot exceed.
+// Busy, its bucket peak, VRAM (%) and temperature (°C) over time on a shared
+// 0-100 axis, matching CpuHistoryGraph. Hover tooltips display exact units.
 Item {
     id: root
     // False drops the axis labels and their gutters, for the Overview cards
@@ -26,7 +25,7 @@ Item {
     readonly property int gutter: axesVisible ? 38 : 0
     readonly property int foot: axesVisible ? 26 : 4
     readonly property var points: historyData.points || []
-    readonly property var hoverPoint: points[hoverIndex] || null
+    readonly property var hoverPoint: hoverIndex >= 0 && hoverIndex < points.length ? points[hoverIndex] : null
     function plotWidth() { return Math.max(1, width - gutter) }
     // History keeps landing every 15s while the dashboard is closed. Painting
     // for it then is wasted; the graph catches up when it becomes visible.
@@ -52,7 +51,7 @@ Item {
                 var y = 8 + (h - 8) * line / 4
                 c.strokeStyle = root.grid; c.lineWidth = 1
                 c.beginPath(); c.moveTo(0, y); c.lineTo(w, y); c.stroke()
-                if (root.axesVisible) { c.fillStyle = root.axis; c.fillText(String(100 - line * 25) + '%', width, y + 3) }
+                if (root.axesVisible) { c.fillStyle = root.axis; c.fillText(String(100 - line * 25), width, y + 3) }
             }
             function xAt(p) { return w * (p[0] - (root.historyData.now - root.historyData.seconds)) / root.historyData.seconds }
             function yAt(v) { return 8 + (h - 8) * (1 - Model.clamp(v, 0, 100) / 100) }

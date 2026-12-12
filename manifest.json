@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "nixfred.pulse",
   "name": "Pulse",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "author": "Fred Nix",
   "license": "MIT",
   "description": "CPU, RAM, Disk, Network and GPU in one widget: one auto-switching bar icon, a live summary of all five at the top, and each domain's full dashboard behind its own page.",

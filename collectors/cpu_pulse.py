@@ -249,14 +249,19 @@ def temperatures():
                 cores[(package_id, label[5:])] = value
             sensors.append({'label': label, 'temp': value})
     fallback = None
+    fallback_rank = None
+    fallback_order = ('x86_pkg_temp', 'TCPU', 'cpu-thermal', 'cpu_thermal', 'soc_thermal', 'CPU', 'acpitz')
     for z in sorted(THERMAL.glob('thermal_zone*'), key=lambda z: int(re.sub(r'\D', '', z.name) or 0)):
         kind = read(z / 'type').strip()
         value = read_int(z / 'temp')
         if value is None or value <= 0:
             continue
         value /= 1000
-        if kind in ('x86_pkg_temp', 'TCPU', 'cpu-thermal', 'cpu_thermal', 'soc_thermal', 'acpitz', 'CPU'):
-            fallback = value if fallback is None else fallback
+        if kind in fallback_order:
+            rank = fallback_order.index(kind)
+            if fallback_rank is None or rank < fallback_rank:
+                fallback = value
+                fallback_rank = rank
             if kind != 'x86_pkg_temp' or package is None:
                 sensors.append({'label': kind, 'temp': value})
     return package if package is not None else fallback, cores, sensors[:16]

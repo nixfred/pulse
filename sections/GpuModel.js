@@ -108,3 +108,6 @@ function recorderStatus(actionStatus, stale, present, reason, when) {
     if (!present) return 'No GPU reported telemetry on this machine' + (reason ? ': ' + reason : '') + '.'
     return 'LIVE · updated ' + when + '  ·  History stays on this machine  ·  Esc closes'
 }
+// XDG requires an absolute path; a relative one would resolve against
+// whichever working directory the recorder and the panel each happen to have.
+function stateDir(home, xdg) { return (xdg && xdg.charAt(0) === '/' ? xdg : home+'/.local/state')+'/gpu-pulse' }

@@ -483,11 +483,31 @@ def tcp_stats(snmp=None, sockstat=None, sockstat6=None):
 
 # ----------------------------------------------------------------- pings
 
-def ping_start(host):
-    if not host or not re.fullmatch(r'[0-9a-fA-F:.]{3,45}', host):
+ZONE_RE = r'[A-Za-z0-9_.:@-]{1,32}'
+
+
+def ping_target(host, iface=''):
+    """Validate an IP ping target, preserving or attaching a zone for IPv6 link-local."""
+    if not host:
+        return ''
+    addr, sep, zone = str(host).partition('%')
+    if not re.fullmatch(r'[0-9a-fA-F:.]{3,45}', addr):
+        return ''
+    if sep:
+        if not re.fullmatch(ZONE_RE, zone):
+            return ''
+        return f'{addr}%{zone}'
+    if addr.lower().startswith('fe80:') and iface and re.fullmatch(ZONE_RE, str(iface)):
+        return f'{addr}%{iface}'
+    return addr
+
+
+def ping_start(host, iface=''):
+    target = ping_target(host, iface)
+    if not target:
         return None
     try:
-        proc = subprocess.Popen(['ping', '-n', '-c', '1', '-W', '1', host], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        proc = subprocess.Popen(['ping', '-n', '-c', '1', '-W', '1', '--', target], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         proc._started = time.monotonic()
         return proc
     except OSError:
@@ -862,7 +882,7 @@ def daemon():
                         if done:
                             if pings[key] is not None:
                                 samples[key] = (samples[key] + [value])[-PING_WINDOW:]
-                            pings[key] = ping_start(host) if host else None
+                            pings[key] = ping_start(host, iface if key == 'gateway' else '') if host else None
                             if not host:
                                 samples[key] = []
                     m = snapshot(cache, counters, speed, route, samples, tcp_now, tcp_rates)
@@ -967,11 +987,12 @@ def snapshot(cache, counters, speed, route, samples, tcp, tcp_rates):
 
 # ----------------------------------------------------------------- actions
 
-def latency_burst(hosts):
+def latency_burst(hosts, iface=''):
     procs = []
     for host in hosts:
-        if host and re.fullmatch(r'[0-9a-fA-F:.]{3,45}', host):
-            procs.append((host, subprocess.Popen(['ping', '-n', '-c', '10', '-i', '0.2', '-W', '1', host], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)))
+        target = ping_target(host, iface)
+        if target:
+            procs.append((host, subprocess.Popen(['ping', '-n', '-c', '10', '-i', '0.2', '-W', '1', '--', target], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)))
     results = {}
     for host, proc in procs:
         try:
@@ -991,7 +1012,7 @@ def action_latency():
     if not route.get('iface'):
         raise RuntimeError('No default route; nothing to measure.')
     hosts = [h for h in (route.get('gateway', ''), route.get('probe', PROBE)) if h]
-    r = latency_burst(hosts)
+    r = latency_burst(hosts, route.get('iface', ''))
     parts = []
     for host in hosts:
         v = r.get(host, {})

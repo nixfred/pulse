@@ -56,8 +56,8 @@ Item {
     // interfaces inside a 1400 px-tall screen instead of stacking three rows.
     readonly property int ifaceColumns: Math.max(2, Math.min(6, Math.floor((root.width + 12) / 400)))
     readonly property int wifiColumns: Math.max(2, Math.min(4, Math.floor((root.width + 12) / 620)))
-    readonly property string stateDir: (Quickshell.env('XDG_STATE_HOME') || Quickshell.env('HOME')+'/.local/state')+'/net-pulse'
-    readonly property string helper: String(Qt.resolvedUrl('../collectors/net_pulse.py')).replace(/^file:\/\//,'')
+    readonly property string stateDir: Model.stateDir(Quickshell.env('HOME'), Quickshell.env('XDG_STATE_HOME'))
+    readonly property string helper: decodeURIComponent(String(Qt.resolvedUrl('../collectors/net_pulse.py')).replace(/^file:\/\//,''))
     property var net: ({})
     property var histories: ({})
     property var usages: ({})
@@ -102,7 +102,7 @@ Item {
     property var fileManifest: ({})
     FileView {
         id: manifestFile
-        path: String(Qt.resolvedUrl('../manifest.json')).replace(/^file:\/\//, '')
+        path: decodeURIComponent(String(Qt.resolvedUrl('../manifest.json')).replace(/^file:\/\//, ''))
         printErrors: false
         onLoaded: { try { var m = JSON.parse(text()); if (m && typeof m === 'object') root.fileManifest = m } catch (e) {} }
     }

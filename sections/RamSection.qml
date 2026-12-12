@@ -70,7 +70,7 @@ Item {
     property var rampPalette: Model.RAMP_FALLBACK
     readonly property color rampWarn: rampPalette.mid
     readonly property color rampGood: rampPalette.high
-    readonly property string helper: String(Qt.resolvedUrl('../collectors/ram_pulse.py')).replace(/^file:\/\//,'')
+    readonly property string helper: decodeURIComponent(String(Qt.resolvedUrl('../collectors/ram_pulse.py')).replace(/^file:\/\//,''))
     // Identity for the About line. The manifest is the single source of truth
     // for all three, so bumping a version or moving the repo is one edit there.
     // The registry stays the first choice where the shell exposes it; on
@@ -84,7 +84,7 @@ Item {
     property var fileManifest: null
     FileView {
         id:manifestFile
-        path:String(Qt.resolvedUrl('../manifest.json')).replace(/^file:\/\//,'')
+        path:decodeURIComponent(String(Qt.resolvedUrl('../manifest.json')).replace(/^file:\/\//,''))
         watchChanges:true; printErrors:false
         onFileChanged:reload()
         onLoaded:{try{var m=JSON.parse(text());if(m && m.id)root.fileManifest=m}catch(e){}}
@@ -334,7 +334,7 @@ Item {
                                 hoverBorder:root.stroke;hoverForeground:root.themeText;fontFamily:root.themeFont}
                             Row{spacing:14
                                 Label{text:'━ RAM used';color:root.tint;font.pixelSize:10}
-                                Label{text:'━ Swap used';color:root.themeAccent;font.pixelSize:10}
+                                Label{text:'━ Disk swap';color:root.themeAccent;font.pixelSize:10}
                                 Label{text:'Peak '+Model.pct(root.chart.peak)+'  ·  '+(root.chart.count||0)+' samples';font.pixelSize:10}
                             }
                             Label{text:(root.chart.count||0)<2?'History is starting. Samples accumulate every 15 seconds.':'Recording while closed · 7-day retention · hover to inspect · faint line = RAM peaks';font.pixelSize:10}

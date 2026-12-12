@@ -205,7 +205,7 @@ Panel {
     property int preferredWidth: Math.round(Math.max(1240, Math.min(2000, panel.availableCardWidth - 60)))
     FileView {
         id: manifestFile
-        path: String(Qt.resolvedUrl('manifest.json')).replace(/^file:\/\//, '')
+        path: decodeURIComponent(String(Qt.resolvedUrl('manifest.json')).replace(/^file:\/\//, ''))
         printErrors: false
         onLoaded: { try { root.version = String(JSON.parse(text()).version || '') } catch (e) {} }
     }

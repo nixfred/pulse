@@ -21,7 +21,7 @@ Item {
     readonly property int gutter: axesVisible ? 38 : 0
     readonly property int foot: axesVisible ? 26 : 4
     readonly property var points: historyData.points || []
-    readonly property var hoverPoint: points[hoverIndex] || null
+    readonly property var hoverPoint: hoverIndex >= 0 && hoverIndex < points.length ? points[hoverIndex] : null
     function plotWidth() { return Math.max(1, width - gutter) }
     // History keeps landing every 15s while the dashboard is closed. Painting
     // for it then is wasted; the graph catches up when it becomes visible.

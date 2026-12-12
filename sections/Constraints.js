@@ -89,7 +89,9 @@ function median(values, fallback) {
     var sorted = [], i
     for (i = 0; i < values.length; i++) {
         var n = Number(values[i])
-        if (isFinite(n)) sorted.push(n)
+        // Negative samples (-1) are timeout sentinels from net_pulse, not
+        // latency readings. Including them pulls the median down toward zero.
+        if (isFinite(n) && n >= 0) sorted.push(n)
     }
     if (!sorted.length) return fallback
     sorted.sort(function (a, b) { return a - b })
@@ -242,13 +244,19 @@ function disk(d, mountpoint, primary, drive, stale) {
     // The bar follows one filesystem, but a full /boot stops an update whether
     // or not you happen to be watching it. Score the tightest of the others
     // too. Remote mounts are skipped: a full rclone target is not this
-    // machine's constraint and its free space can be nonsense.
+    // machine's constraint and its free space can be nonsense. Tiny static EFI
+    // stub mounts (/boot/efi, /efi) and sub-512 MiB firmware volumes are also
+    // skipped so an always-full ESP stub does not steal the bar, while /boot
+    // itself stays ranked (on Omarchy /boot is a 2 GiB vfat ESP holding kernels).
     var tightest = null
     var mounts = d.filesystems || []
     for (var f = 0; f < mounts.length; f++) {
         var fs = mounts[f]
         if (!fs || fs.remote) continue
         if (primary && fs.mount === primary.mount) continue
+        var mp = String(fs.mount || '')
+        if (mp === '/boot/efi' || mp === '/efi') continue
+        if (mp !== '/boot' && typeof fs.total === 'number' && fs.total > 0 && fs.total < 512 * 1024 * 1024) continue
         if (typeof fs.freePct !== 'number') continue
         if (!tightest || fs.freePct < tightest.freePct) tightest = fs
     }
@@ -321,22 +329,39 @@ function net(n, stale) {
     var out = []
     var ping = n.ping || {}, wifi = n.wifi || {}
 
+    var conn = String(n.connectivity || '')
     if (!n.online) {
         out.push(entry('offline', 'No route out', 'offline',
             'Nothing can reach the internet from here right now.', 1))
-    } else if (String(n.connectivity || '') !== 'full') {
-        out.push(entry('captive', 'Partial connectivity', String(n.connectivity || 'unknown'),
+    } else if (conn === 'portal' || conn === 'limited' || conn === 'none') {
+        out.push(entry('captive', 'Partial connectivity', conn,
             'There is a route, but the usual checks are not coming back clean. A captive portal or a filtered DNS will look like this.', 0.8))
     }
 
     var internetTypical = median(ping.internetSamples, ping.internet)
+    var gatewayTypical = median(ping.gatewaySamples, ping.gateway)
     out.push(entry('latency', 'Internet round trip', ms(internetTypical),
         'How long the median packet takes to reach ' + (ping.probe || 'the probe target') + ' and return. Everything interactive is built on top of this number.',
         ramp(internetTypical, 40, 200)))
 
+    // Some firewalls or transit hops block or rate-limit ICMP to the public
+    // probe while TCP traffic flows cleanly. Keep genuine loss on idle links
+    // active, but discount ICMP loss to informational when live link evidence
+    // contradicts it (HTTP connectivity is full AND either ICMP is completely
+    // blocked while gateway/TCP works, or active TCP flows with <1% retransmits).
+    var tcpRates = n.tcpRates || {}
+    var outSegs = Number(tcpRates.OutSegs) || 0
+    var retrans = Number(tcpRates.RetransSegs) || 0
+    var lossVal = Number(ping.loss) || 0
+    var icmpFiltered = !!n.online && conn === 'full' && lossVal > 0 && (
+        (lossVal >= 95 && ((typeof gatewayTypical === 'number' && gatewayTypical >= 0) || outSegs >= 1) && retrans < 0.5)
+        || (outSegs >= 5 && (retrans / outSegs) < 0.01)
+    )
+    var lossSev = ramp(ping.loss, 0, 10)
     out.push(entry('loss', 'Packet loss', pct(ping.loss),
-        'Lost packets are re-sent, so loss costs far more than its percentage suggests.',
-        ramp(ping.loss, 0, 10)))
+        'Lost packets are re-sent, so loss costs far more than its percentage suggests.'
+        + (icmpFiltered ? ' TCP and connectivity checks are clean, so a router or firewall on the path is likely filtering ICMP; not counted as a constraint.' : ''),
+        icmpFiltered ? Math.min(lossSev, 0.2) : lossSev, icmpFiltered))
 
     if (typeof wifi.quality === 'number') {
         out.push(entry('signal', 'Wi-Fi signal', wifi.quality + '%' + (wifi.band ? ' on ' + wifi.band : ''),
@@ -344,7 +369,6 @@ function net(n, stale) {
             ramp(wifi.quality, 60, 0)))
     }
 
-    var gatewayTypical = median(ping.gatewaySamples, ping.gateway)
     out.push(entry('gateway', 'Gateway round trip', ms(gatewayTypical),
         'The first hop, as the median packet sees it. Latency here is your own network, not the internet, so it separates a slow link from a slow world.',
         ramp(gatewayTypical, 5, 60)))

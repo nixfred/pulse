@@ -70,6 +70,18 @@ class TemperaturesTests(unittest.TestCase):
         self.sensor(0, 'nvme', {1: ('Composite', 41850)})
         self.assertEqual(cpu.temperatures(), (None, {}, []))
 
+    def test_x86_pkg_temp_wins_over_earlier_acpitz_zone(self):
+        z0 = self.thermal / 'thermal_zone0'
+        z0.mkdir()
+        (z0 / 'type').write_text('acpitz\n')
+        (z0 / 'temp').write_text('31000\n')
+        z5 = self.thermal / 'thermal_zone5'
+        z5.mkdir()
+        (z5 / 'type').write_text('x86_pkg_temp\n')
+        (z5 / 'temp').write_text('64000\n')
+        package, _, _ = cpu.temperatures()
+        self.assertEqual(package, 64.0)
+
 
 if __name__ == '__main__':
     unittest.main()

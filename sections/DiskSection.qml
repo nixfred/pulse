@@ -73,7 +73,7 @@ Item {
     property var rampPalette: Model.RAMP_FALLBACK
     readonly property color rampWarn: rampPalette.mid
     readonly property color rampGood: rampPalette.high
-    readonly property string helper: String(Qt.resolvedUrl('../collectors/disk_pulse.py')).replace(/^file:\/\//,'')
+    readonly property string helper: decodeURIComponent(String(Qt.resolvedUrl('../collectors/disk_pulse.py')).replace(/^file:\/\//,''))
     // Identity for the About line. The manifest is the single source of truth
     // for all three, so bumping a version or moving the repo is one edit there.
     // The constants are the fallback for when the registry is not reachable.
@@ -244,7 +244,7 @@ Item {
         onLoaded:{try{root.histories=JSON.parse(text())}catch(e){}}
     }
     FileView {
-        id:manifestFile; path:String(Qt.resolvedUrl('../manifest.json')).replace(/^file:\/\//,''); printErrors:false
+        id:manifestFile; path:decodeURIComponent(String(Qt.resolvedUrl('../manifest.json')).replace(/^file:\/\//,'')); printErrors:false
         onLoaded:{try{var m=JSON.parse(text());if(m&&typeof m==='object')root.fileManifest=m}catch(e){}}
     }
     FileView {

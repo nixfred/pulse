@@ -47,7 +47,7 @@ Item {
     property Item dashboard: null
     implicitHeight: dashboard ? dashboard.implicitHeight : 0
 
-    readonly property string stateDir: (Quickshell.env('XDG_STATE_HOME') || Quickshell.env('HOME')+'/.local/state')+'/gpu-pulse'
+    readonly property string stateDir: Model.stateDir(Quickshell.env('HOME'), Quickshell.env('XDG_STATE_HOME'))
     readonly property string helper: decodeURIComponent(String(Qt.resolvedUrl('../collectors/gpu_pulse.py')).replace(/^file:\/\//,''))
     property var gpu: ({})
     property string version: ''
@@ -134,7 +134,7 @@ Item {
         onLoaded:{try{root.histories=JSON.parse(text())}catch(e){}}
     }
     FileView {
-        id:manifestFile; path:String(Qt.resolvedUrl('../manifest.json')).replace(/^file:\/\//,''); printErrors:false
+        id:manifestFile; path:decodeURIComponent(String(Qt.resolvedUrl('../manifest.json')).replace(/^file:\/\//,'')); printErrors:false
         onLoaded:{try{root.version=String(JSON.parse(text()).version||'')}catch(e){}}
     }
     FileView {
@@ -291,7 +291,7 @@ Item {
                         Row{spacing:14
                             Label{text:'● busy';color:root.tint;font.pixelSize:10}
                             Label{text:'● VRAM';color:root.memTrace;font.pixelSize:10}
-                            Label{text:'● temperature';color:root.heat;font.pixelSize:10}
+                            Label{text:'● temp (°C)';color:root.heat;font.pixelSize:10}
                             Label{text:root.chart.count+' samples  ·  peak '+Model.pct(root.chart.peak);font.pixelSize:10}
                         }
                         Label{width:parent.width;font.pixelSize:10;text:'Recorded every 15s and kept for 7 days · hover to inspect · faint line = busy peaks'}

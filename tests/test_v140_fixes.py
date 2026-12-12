@@ -27,6 +27,7 @@ def load_module(name, path, patch_nvml=False):
 
 disk = load_module('disk_pulse_test', ROOT / 'collectors' / 'disk_pulse.py')
 net = load_module('net_pulse_test', ROOT / 'collectors' / 'net_pulse.py')
+ram = load_module('ram_pulse_test', ROOT / 'collectors' / 'ram_pulse.py')
 gpu = load_module('gpu_pulse_v140_test', ROOT / 'collectors' / 'gpu_pulse.py', patch_nvml=True)
 installer = load_module('install_test', ROOT / 'install.py')
 
@@ -96,6 +97,40 @@ class NetCollectorTests(unittest.TestCase):
         proc.kill.assert_called_once()
         self.assertTrue(stream.closed)
 
+    def test_ping_target_handles_ipv6_link_local_zones_and_rejects_bad_input(self):
+        self.assertEqual(net.ping_target('1.1.1.1'), '1.1.1.1')
+        self.assertEqual(net.ping_target('2606:4700:4700::1111'), '2606:4700:4700::1111')
+        self.assertEqual(net.ping_target('fe80::1', 'wlan0'), 'fe80::1%wlan0')
+        self.assertEqual(net.ping_target('fe80::1%eth0', 'wlan0'), 'fe80::1%eth0')
+        self.assertEqual(net.ping_target('fe80::1%wlan0;id'), '')
+        self.assertEqual(net.ping_target('-f'), '')
+
+
+class RamSwapHistoryTests(unittest.TestCase):
+    def test_disk_swap_pct_excludes_zram(self):
+        # zram-only host reports 0% disk swap even when zram is half full.
+        zram_only = {
+            'swapTotal': 8 * 1024**3,
+            'swapUsed': 4 * 1024**3,
+            'swaps': [{'name': '/dev/zram0', 'total': 8 * 1024**3, 'used': 4 * 1024**3}],
+        }
+        self.assertEqual(ram.disk_swap_pct(zram_only), 0.0)
+
+        # Mixed host reports only the disk swapfile share.
+        mixed = {
+            'swapTotal': 48 * 1024**3,
+            'swapUsed': 10 * 1024**3,
+            'swaps': [
+                {'name': '/dev/zram0', 'total': 16 * 1024**3, 'used': 6 * 1024**3},
+                {'name': '/swap/swapfile', 'total': 32 * 1024**3, 'used': 4 * 1024**3},
+            ],
+        }
+        self.assertAlmostEqual(ram.disk_swap_pct(mixed), 12.5)
+
+        # Legacy snapshot without swaps list falls back cleanly.
+        legacy = {'swapTotal': 1000, 'swapUsed': 250}
+        self.assertAlmostEqual(ram.disk_swap_pct(legacy), 25.0)
+
 
 class GpuMetadataTests(unittest.TestCase):
     def test_sysfs_driver_requires_symlink(self):
@@ -140,7 +175,19 @@ class InstallerTests(unittest.TestCase):
 
     def test_manifest_version_matches_release(self):
         manifest = json.loads((ROOT / 'manifest.json').read_text())
-        self.assertEqual(manifest['version'], '1.4.0')
+        self.assertEqual(manifest['version'], '1.4.1')
+
+    def test_qml_url_decoding_and_xdg_state_hygiene(self):
+        qml_files = [ROOT / 'Panel.qml'] + sorted((ROOT / 'sections').glob('*.qml'))
+        for path in qml_files:
+            text = path.read_text()
+            for lineno, line in enumerate(text.splitlines(), 1):
+                if 'Qt.resolvedUrl(' in line and "replace(/^file:\\/\\//" in line:
+                    self.assertIn('decodeURIComponent(', line, f'{path.name}:{lineno} missing decodeURIComponent')
+                if "Quickshell.env('XDG_STATE_HOME')" in line:
+                    self.assertIn('stateDir(', line, f'{path.name}:{lineno} bypasses stateDir()')
+                if 'root.points[root.hoverIndex]' in line:
+                    self.fail(f'{path.name}:{lineno} uses unguarded root.points[root.hoverIndex]')
 
 
 if __name__ == '__main__':
