@@ -341,6 +341,7 @@ Item {
                         width:mainColumn.width;height:65;radius:10
                         color:hogMouse.containsMouse?Style.hoverFill:root.card;border.color:hogMouse.containsMouse?root.tint:root.cardEdge
                         Rectangle{anchors.left:parent.left;anchors.bottom:parent.bottom;anchors.leftMargin:12;anchors.bottomMargin:5;height:2;radius:1;color:root.memTint
+                            visible:root.cardTotal(procRow.modelData.card) > 0
                             width:(parent.width-24)*Model.clamp(procRow.modelData.memBytes/(root.cardTotal(procRow.modelData.card)||1),0,1)}
                         Label{x:12;y:22;text:String(root.page*8+procRow.index+1).padStart(2,'0');font.pixelSize:12;color:root.tint}
                         Column{x:44;y:10;spacing:5;width:parent.width-240
@@ -349,7 +350,7 @@ Item {
                         }
                         Column{anchors.right:parent.right;anchors.rightMargin:35;y:10;spacing:5
                             Heading{text:Model.size(procRow.modelData.memBytes);font.pixelSize:15;anchors.right:parent.right}
-                            Label{text:(procRow.modelData.smPct===null||procRow.modelData.smPct===undefined?'no per-process load':procRow.modelData.smPct+'% of the card')+'  ·  '+Model.pct(procRow.modelData.memBytes/(root.cardTotal(procRow.modelData.card)||1)*100);font.pixelSize:10;anchors.right:parent.right}
+                            Label{text:(procRow.modelData.smPct===null||procRow.modelData.smPct===undefined?'no per-process load':procRow.modelData.smPct+'% of the card')+(root.cardTotal(procRow.modelData.card)>0?'  ·  '+Model.pct(procRow.modelData.memBytes/root.cardTotal(procRow.modelData.card)*100):'');font.pixelSize:10;anchors.right:parent.right}
                         }
                         Label{anchors.right:parent.right;anchors.rightMargin:13;y:22;text:procRow.modelData.mine?'↗':'ⓘ';color:root.tint;font.pixelSize:16}
                         MouseArea{id:hogMouse;anchors.fill:parent;hoverEnabled:true;cursorShape:Qt.PointingHandCursor
@@ -358,7 +359,7 @@ Item {
                     }
                 }
                 Label{width:parent.width;visible:!root.rows.length;wrapMode:Text.WordWrap;font.pixelSize:11
-                    text:root.stale?'Telemetry is offline.':root.gpu.present===false?'No GPU on this machine to hold.':'Nothing is holding video memory right now. NVIDIA reports this list; Intel and AMD cards do not expose per-process memory the same way.'}
+                    text:root.stale?'Telemetry is offline.':root.gpu.present===false?'No GPU on this machine to hold.':'Nothing is holding video memory right now. NVIDIA lists all users via NVML; AMD and Intel list your session\'s DRM clients via fdinfo.'}
                 Row{spacing:10;visible:root.rows.length>8
                     Action{text:'← Previous';opacity:root.page>0?1:0.4;onClicked:root.page=Math.max(0,root.page-1)}
                     Label{text:(root.page+1)+' / '+Math.max(1,Math.ceil(root.rows.length/8));anchors.verticalCenter:parent.verticalCenter}

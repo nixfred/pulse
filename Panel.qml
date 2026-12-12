@@ -67,6 +67,60 @@ Panel {
             if (root.pages[i].key === root.active) return i
         return 0
     }
+    // Snooze: temporarily mute a noisy domain (compile, backup, model pull) so
+    // Auto lets other domains take the bar without pinning another one forever.
+    property real nowMs: Date.now()
+    function isSnoozed(key) {
+        var map = root.setting('snoozed', null)
+        if (!map || typeof map !== 'object') return false
+        var until = Number(map[key] || 0)
+        return isFinite(until) && until > root.nowMs
+    }
+    function snoozeRemaining(key) {
+        var map = root.setting('snoozed', null)
+        if (!map || typeof map !== 'object') return ''
+        var rem = Number(map[key] || 0) - root.nowMs
+        if (!isFinite(rem) || rem <= 0) return ''
+        var mins = Math.ceil(rem / 60000)
+        if (mins >= 60) {
+            var h = Math.floor(mins / 60), m = mins % 60
+            return m ? (h + 'h ' + m + 'm') : (h + 'h')
+        }
+        return mins + 'm'
+    }
+    function activeSnoozes() {
+        var out = {}
+        for (var i = 0; i < root.domainKeys.length; i++) {
+            var k = root.domainKeys[i]
+            var rem = root.snoozeRemaining(k)
+            if (rem !== '') out[k] = rem
+        }
+        return out
+    }
+    function snoozeDomain(key, minutes) {
+        if (root.domainKeys.indexOf(key) < 0) {
+            root.actionStatus = 'No such domain: ' + key
+            return
+        }
+        var now = Date.now()
+        var current = root.setting('snoozed', null)
+        var next = {}
+        if (current && typeof current === 'object') {
+            for (var k in current) {
+                var ts = Number(current[k] || 0)
+                if (isFinite(ts) && ts > now && k !== key) next[k] = ts
+            }
+        }
+        var mins = Math.max(0, Math.min(480, Math.round(Number(minutes) || 0)))
+        if (mins > 0) next[key] = now + mins * 60000
+        root.nowMs = now
+        root.setSetting('snoozed', next)
+        root.refreshAutoKey()
+        var s = root.sectionFor(key)
+        var title = s ? s.sectionTitle : key.toUpperCase()
+        root.actionStatus = mins > 0 ? ('Snoozed ' + title + ' on the bar for ' + mins + ' min.') : ('Unsnoozed ' + title + '.')
+    }
+
     // The domain with the least headroom. Each section scores itself 0..1 in
     // its own terms — busy for the CPU, missing headroom for RAM and disk,
     // lost signal for the network — and offline always scores 1, because a
@@ -80,6 +134,45 @@ Panel {
         }
         return pick
     }
+    // Same ranking as `worst`, but skipping any domain the user snoozed. If all
+    // five are snoozed, falls back to `worst` so the bar always shows something.
+    readonly property var activeWorst: {
+        var _tick = root.nowMs
+        var pick = null
+        for (var i = 0; i < root.domains.length; i++) {
+            var d = root.domains[i]
+            if (!d || root.isSnoozed(d.prefix)) continue
+            if (!pick || d.concern > pick.concern) pick = d
+        }
+        return pick || root.worst
+    }
+
+    // Subtle bar accent pulse when any non-snoozed domain crosses HIGH (0.85)
+    // while the panel is closed. Pure visual border accent; no popup spam.
+    property bool highPulseActive: false
+    property color highPulseTint: Commons.Color.urgent
+    property var prevConcerns: ({})
+    Timer { id: highPulseTimer; interval: 6000; onTriggered: root.highPulseActive = false }
+    onOpenedChanged: if (opened) root.highPulseActive = false
+    function checkHighCrossing() {
+        var enabled = root.setting('pulseOnHigh', true) !== false
+        var prev = root.prevConcerns || {}
+        var next = {}
+        for (var i = 0; i < root.domains.length; i++) {
+            var d = root.domains[i]
+            if (!d) continue
+            var k = d.prefix
+            var cur = Number(d.concern) || 0
+            next[k] = cur
+            if (enabled && !root.opened && !d.stale && !root.isSnoozed(k)
+                && prev[k] !== undefined && prev[k] < Constraints.HIGH && cur >= Constraints.HIGH) {
+                root.highPulseTint = d.tint
+                root.highPulseActive = true
+                highPulseTimer.restart()
+            }
+        }
+        root.prevConcerns = next
+    }
 
     // What the single bar icon shows. 'auto' is the default and the point of
     // the merge: the icon becomes whichever domain is currently the biggest
@@ -90,19 +183,22 @@ Panel {
         return stored === 'auto' || root.domainKeys.indexOf(stored) >= 0 ? stored : 'auto'
     }
     readonly property bool barAuto: root.barSource === 'auto'
-    // Auto follows `worst`, but not instantly. Two domains sitting a hair
+    // Auto follows `activeWorst`, but not instantly. Two domains sitting a hair
     // apart would otherwise trade the icon back and forth every few seconds,
     // which reads as a fault rather than as information. The leader has to be
-    // clearly ahead to take it — except when a recorder goes offline, which
-    // always wins, because that is the one thing you must not miss.
+    // clearly ahead to take it — except when a recorder goes offline, or when
+    // the current domain is snoozed.
     readonly property real switchMargin: 0.08
     property string autoKey: ''
-    readonly property var autoDomain: root.sectionFor(root.autoKey) || root.worst
+    readonly property var autoDomain: root.sectionFor(root.autoKey) || root.activeWorst
     function refreshAutoKey() {
-        var leader = root.worst
+        root.nowMs = Date.now()
+        root.checkHighCrossing()
+        var leader = root.activeWorst
         if (!leader) return
         var current = root.sectionFor(root.autoKey)
         if (!current || leader === current) { root.autoKey = leader.prefix; return }
+        if (root.isSnoozed(current.prefix) && !root.isSnoozed(leader.prefix)) { root.autoKey = leader.prefix; return }
         if (leader.stale && !current.stale) { root.autoKey = leader.prefix; return }
         if (leader.concern > current.concern + root.switchMargin) root.autoKey = leader.prefix
     }
@@ -117,13 +213,14 @@ Panel {
     // True when nothing on the machine has reached the point of costing you
     // something you would notice.
     readonly property bool allClear: !!root.worst && !root.worst.stale && root.worst.concern < Constraints.LOW
+    readonly property bool barAllClear: !!root.activeWorst && !root.activeWorst.stale && root.activeWorst.concern < Constraints.LOW
     readonly property string barCaption: {
         if (!root.barDomain) return 'WAITING FOR TELEMETRY'
         if (root.barDomain.stale) return root.barDomain.sectionTitle.toUpperCase() + ' · OFFLINE'
         if (!root.barAuto) return root.barDomain.sectionTitle.toUpperCase() + ' · ' + root.barDomain.tag
         // Naming a "constraint" that scores 0.004 makes the icon sound alarmed
-        // about nothing. When nothing is tight, say so.
-        if (root.allClear) return 'ALL CLEAR'
+        // about nothing. When nothing (unsnoozed) is tight, say so.
+        if (root.barAllClear) return 'ALL CLEAR'
         return root.barDomain.sectionTitle.toUpperCase() + ' · ' + Constraints.shortLabel(root.barDomain.topConstraint)
     }
     function pinBar(key, mode) {
@@ -174,7 +271,8 @@ Panel {
         return JSON.stringify({
             opened: root.opened, active: root.active, version: root.version,
             chooseMode: root.chooseMode, barSource: root.barSource, barKey: root.barKey,
-            barCaption: root.barCaption,
+            barCaption: root.barCaption, snoozed: root.activeSnoozes(),
+            highPulseActive: root.highPulseActive,
             // Content geometry, so a caller can crop a screenshot to the panel
             // without guessing where it ends.
             panelWidth: panel.contentWidth, panelHeight: panel.contentHeight,
@@ -221,6 +319,8 @@ Panel {
         function constraints(): void { root.chooseMode = false; root.active = 'constraints'; root.open() }
         // Put the icon back on auto, or pin it, without opening the panel.
         function pin(page: string): void { root.pinBar(String(page || 'auto'), null) }
+        // Temporarily mute a noisy domain from auto-switching (minutes=0 clears).
+        function snooze(page: string, minutes: int): void { root.snoozeDomain(String(page || ''), minutes) }
         // Jump straight to one domain's dashboard — the replacement for the
         // four plugins' separate `open` calls.
         function show(page: string): void { root.openSection(String(page || 'overview')) }
@@ -270,7 +370,8 @@ Panel {
             for (var i = 0; i < root.domains.length; i++) {
                 var d = root.domains[i]
                 if (!d) continue
-                lines.push((d === root.barDomain ? '▸ ' : '  ') + d.sectionTitle + ': '
+                var snz = root.snoozeRemaining(d.prefix)
+                lines.push((d === root.barDomain ? '▸ ' : '  ') + d.sectionTitle + (snz ? ' [snoozed ' + snz + ']' : '') + ': '
                            + (d.stale ? 'telemetry offline'
                                       : d.headline + ' ' + d.tag + '  —  ' + d.constraintLabel + ' ' + d.constraintValue))
             }
@@ -300,6 +401,23 @@ Panel {
         // caption is left to the tooltip. Side by side, the row was wider
         // than the bar and was cut off at both edges.
         readonly property int captionCeiling: 110
+        Rectangle {
+            id: highPulseRing
+            anchors.fill: parent
+            anchors.margins: 1
+            radius: 7
+            color: Qt.alpha(root.highPulseTint, 0.14)
+            border.width: 1.5
+            border.color: root.highPulseTint
+            visible: root.highPulseActive
+            opacity: 0.9
+            SequentialAnimation on opacity {
+                running: root.highPulseActive
+                loops: Animation.Infinite
+                NumberAnimation { to: 0.18; duration: 480 }
+                NumberAnimation { to: 0.92; duration: 480 }
+            }
+        }
         Grid {
             id: barRow
             anchors.centerIn: parent

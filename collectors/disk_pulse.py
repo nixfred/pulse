@@ -833,7 +833,7 @@ def drive_of(m, fs):
 # link itself rather than writing through it. Refusing there would cost a
 # deliberate dotfiles arrangement its setup and buy nothing atomic() has not
 # already bought.
-REPLACED_STATE = ('snapshot.json', 'history.json')
+REPLACED_STATE = ('snapshot.json', 'history.json', 'follow-mount')
 # Opened in place, by path, so a symlink is genuinely followed and written
 # through: sqlite opens the database and its sidecars, and the two locks and
 # the flush stamp are opened directly.
@@ -911,28 +911,73 @@ def db_open():
     try:
         db.execute('PRAGMA journal_mode=WAL')
         db.execute('CREATE TABLE IF NOT EXISTS samples (ts REAL PRIMARY KEY, used REAL, read REAL, write REAL, util REAL, psi REAL, temp REAL, boot TEXT)')
+        db.execute('CREATE TABLE IF NOT EXISTS mount_samples (ts REAL, mount TEXT, used REAL, boot TEXT, PRIMARY KEY (ts, mount))')
+        db.execute('CREATE INDEX IF NOT EXISTS idx_mount_samples_mount_ts ON mount_samples (mount, ts)')
         return db
     except BaseException:
         db.close()
         raise
 
+FOLLOW_MOUNT = STATE / 'follow-mount'
+
+def followed_mount(m=None):
+    """Configured mountpoint written by the panel, falling back to '/'."""
+    try:
+        raw = FOLLOW_MOUNT.read_text(encoding='utf-8', errors='replace').strip()
+    except OSError:
+        raw = ''
+    if raw.startswith('/') and '\n' not in raw and len(raw) <= 512:
+        if m is None:
+            return raw
+        if any(fs.get('mount') == raw for fs in m.get('filesystems') or []):
+            return raw
+    primary = primary_of(m) if m else None
+    return primary['mount'] if primary else '/'
+
 def record(db, m):
     fs = primary_of(m)
     drive = drive_of(m, fs)
+    boot = read('/proc/sys/kernel/random/boot_id').strip()
     db.execute('INSERT OR REPLACE INTO samples VALUES (?,?,?,?,?,?,?,?)',
                (m['ts'], fs.get('usedPct') if fs else None, m['rates']['read'], m['rates']['write'],
                 drive['rates']['util'] if drive else 0, m['psi'].get('some', {}).get('avg10', 0),
-                drive['temp'] if drive else None, read('/proc/sys/kernel/random/boot_id').strip()))
-    db.execute('DELETE FROM samples WHERE ts < ?', (m['ts']-7*86400,))
+                drive['temp'] if drive else None, boot))
+    mount_rows = [
+        (m['ts'], item['mount'], item['usedPct'], boot)
+        for item in (m.get('filesystems') or [])
+        if item.get('mount') and not item.get('remote') and isinstance(item.get('usedPct'), (int, float))
+    ]
+    if mount_rows:
+        db.executemany('INSERT OR REPLACE INTO mount_samples VALUES (?,?,?,?)', mount_rows)
+    cutoff = m['ts'] - 7 * 86400
+    db.execute('DELETE FROM samples WHERE ts < ?', (cutoff,))
+    db.execute('DELETE FROM mount_samples WHERE ts < ?', (cutoff,))
     db.commit()
 
-def history(db, seconds, now=None):
+def history(db, seconds, now=None, mount='/'):
     now = now or time.time()
     bucket = max(15, seconds/240)
     # Boot is part of each bucket; never connect a line across a reboot.
-    rows = db.execute('SELECT MIN(ts), AVG(read), MAX(read), AVG(write), AVG(used), AVG(util), COUNT(*), boot FROM samples WHERE ts>=? AND ts<=? GROUP BY CAST(ts/? AS INTEGER), boot ORDER BY MIN(ts)', (now-seconds, now, bucket)).fetchall()
-    return {'seconds': seconds, 'bucket': bucket, 'now': now, 'points': rows, 'count': sum(r[6] for r in rows),
-            'peakRead': max((r[2] or 0 for r in rows), default=0), 'peakWrite': max((r[3] or 0 for r in rows), default=0)}
+    rows = db.execute('SELECT MIN(ts), AVG(read), MAX(read), AVG(write), AVG(used), AVG(util), COUNT(*), boot, CAST(ts/? AS INTEGER) FROM samples WHERE ts>=? AND ts<=? GROUP BY CAST(ts/? AS INTEGER), boot ORDER BY MIN(ts)', (bucket, now-seconds, now, bucket)).fetchall()
+    mount_used = {}
+    if mount:
+        for bkey, boot, used in db.execute(
+            'SELECT CAST(ts/? AS INTEGER), boot, AVG(used) FROM mount_samples WHERE mount=? AND ts>=? AND ts<=? GROUP BY CAST(ts/? AS INTEGER), boot',
+            (bucket, mount, now-seconds, now, bucket),
+        ).fetchall():
+            mount_used[(bkey, boot)] = used
+    points = []
+    for r in rows:
+        used = mount_used.get((r[8], r[7]))
+        if used is None:
+            # For '/', keep older samples recorded before mount_samples existed.
+            # For another mountpoint, missing buckets stay null rather than
+            # silently drawing '/' capacity under the wrong label.
+            used = r[4] if mount == '/' else None
+        points.append((r[0], r[1], r[2], r[3], used, r[5], r[6], r[7]))
+    return {'seconds': seconds, 'bucket': bucket, 'now': now, 'mount': mount or '/', 'points': points,
+            'count': sum(r[6] for r in points),
+            'peakRead': max((r[2] or 0 for r in points), default=0), 'peakWrite': max((r[3] or 0 for r in points), default=0)}
 
 def atomic(name, value):
     # A fixed .tmp name inherits whatever mode a previous interrupted write
@@ -993,6 +1038,7 @@ def daemon():
         probe = RemoteProbe()
         cache = {}
         last_history = last_procs = last_slow = 0
+        last_mount = ''
         was_wanted = False
         rows, counters = [], {}
         errors = {}
@@ -1026,13 +1072,18 @@ def daemon():
                             errors['health'] = str(e)
                             print(f'Disk Pulse health: {type(e).__name__}: {e}', flush=True)
                     m = metrics(previous, probe, cache)
-                    if start-last_history >= 15 and not blocked and m['warm']:
-                        last_history = start
+                    mount = followed_mount(m)
+                    need_record = start - last_history >= 15
+                    need_mount_refresh = bool(last_mount and mount != last_mount)
+                    if (need_record or need_mount_refresh) and not blocked and m['warm']:
                         try:
                             if db is None:
                                 db = db_open()
-                            record(db, m)
-                            atomic('history.json', {str(s): history(db, s, m['ts']) for s in (3600, 86400, 604800)})
+                            if need_record:
+                                last_history = start
+                                record(db, m)
+                            last_mount = mount
+                            atomic('history.json', {str(s): history(db, s, m['ts'], mount) for s in (3600, 86400, 604800)})
                             errors.pop('history', None)
                         except (OSError, sqlite3.Error, RuntimeError, ValueError) as e:
                             errors['history'] = str(e)

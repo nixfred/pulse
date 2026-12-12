@@ -152,9 +152,23 @@ Item {
                         }
                     }
                 }
-                Label {
-                    font.pixelSize: 10
-                    text: 'Right-clicking the icon opens the same choice with every readout listed and priced against live values.'
+                Row {
+                    width: parent.width
+                    spacing: 14
+                    Toggle {
+                        label: 'Pulse bar on HIGH'
+                        labelWidth: 126
+                        accent: host.barDomain ? host.barDomain.tint : root.ink
+                        value: host.setting('pulseOnHigh', true) !== false
+                        onPicked: function (next) { host.setSetting('pulseOnHigh', next) }
+                    }
+                    Label {
+                        width: Math.max(120, parent.width - 260)
+                        anchors.verticalCenter: parent.verticalCenter
+                        elide: Text.ElideRight
+                        font.pixelSize: 10
+                        text: 'Brief border pulse when a domain crosses 85% while closed  ·  Right-click icon to pin or snooze.'
+                    }
                 }
             }
         }

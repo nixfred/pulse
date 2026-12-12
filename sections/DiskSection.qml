@@ -125,7 +125,18 @@ Item {
     readonly property var fsListing: filesystems.slice(fsPage*fsPerPage,fsPage*fsPerPage+fsPerPage)
     readonly property int fsPages: Math.max(1,Math.ceil(filesystems.length/fsPerPage))
     readonly property var disks: disk.disks || []
-    readonly property var chart: histories[String(range)] || {points:[],seconds:range,now:now,bucket:15,count:0,peakRead:0,peakWrite:0}
+    readonly property var chart: histories[String(range)] || {points:[],seconds:range,now:now,bucket:15,count:0,peakRead:0,peakWrite:0,mount:mountpoint}
+    readonly property string runwayText: {
+        if (stale || !capacityKnown || !primary) return ''
+        var h7 = histories['604800']
+        var h1 = histories['86400']
+        var src = (h7 && h7.points && h7.points.length >= 12) ? h7 : h1
+        if (!src || !src.points) return ''
+        var srcMount = src.mount || '/'
+        if (srcMount !== primary.mount) return ''
+        var est = Model.runway(src.points, primary.freePct)
+        return est ? est.label : ''
+    }
     // Traffic is normalised against the busiest quarter-minute of the last
     // hour, never below 50 MB/s, so a quiet drive does not race and a fast
     // one does not saturate the animation on its first burst.
@@ -140,6 +151,10 @@ Item {
     function setMode(value) {
         root.setSetting('displayMode', Model.clamp(value,0,5))
     }
+    FileView { id: followMountFile; path: root.stateDir + '/follow-mount'; printErrors: false }
+    function syncFollowMount() { followMountFile.setText(root.mountpoint) }
+    Component.onCompleted: root.syncFollowMount()
+    onMountpointChanged: root.syncFollowMount()
     function setMountpoint(value) {
         root.setSetting('mountpoint', String(value||'/'))
     }
@@ -404,7 +419,7 @@ Item {
                                 Label{text:root.hero.unit;font.pixelSize:18;anchors.bottom:parent.bottom;anchors.bottomMargin:10}
                             }
                             Label{text:!root.primary?'No filesystem is mounted at '+root.mountpoint:!root.capacityKnown?(root.primary.responsive===false?'Not answering':'Capacity not read yet')+'  ·  '+root.primary.fstype+(root.primary.remote?' · remote':''):Model.pct(root.primary.freePct)+' free  /  '+Model.size(root.primary.total)+' '+root.primary.fstype+(root.primary.encrypted?' on LUKS':'')+(root.drive?' · '+root.drive.transport:'');color:root.themeSoft}
-                            Label{text:'Used = size − free, including filesystem metadata.';font.pixelSize:10}
+                            Label{text:root.runwayText !== '' ? ('At recent pace: ' + root.runwayText + '  ·  Used = size − free, including metadata.') : 'Used = size − free, including filesystem metadata.';font.pixelSize:10;color:root.runwayText !== '' ? root.rampWarn : root.themeMuted}
                         }
                         Text {anchors.right:parent.right;anchors.rightMargin:20;anchors.top:parent.top;anchors.topMargin:22;text:(root.capacityKnown?Model.pct(root.primary.usedPct):'—')+'\nused';color:Qt.alpha(root.themeText,0.5);font.pixelSize:15;horizontalAlignment:Text.AlignRight;font.family:root.themeFont}
                     }
@@ -431,7 +446,7 @@ Item {
                                 Label{text:'━ Read';color:root.tint;font.pixelSize:10}
                                 Label{text:'━ Write';color:root.themeAccent;font.pixelSize:10}
                                 Label{text:'━ Busy %';color:root.rampWarn;font.pixelSize:10}
-                                Label{text:'╌ Used %';color:root.themeSoft;font.pixelSize:10}
+                                Label{text:'╌ Used % ('+(root.chart.mount||root.mountpoint)+')';color:root.themeSoft;font.pixelSize:10}
                                 Label{text:'Peak read '+Model.rate(root.chart.peakRead)+'  ·  '+(root.chart.count||0)+' samples';font.pixelSize:10}
                             }
                             Label{text:(root.chart.count||0)<2?'History is starting. Samples accumulate every 15 seconds.':'Recording while closed · 7-day retention · hover to inspect · faint line = read peaks';font.pixelSize:10}

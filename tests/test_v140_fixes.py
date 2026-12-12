@@ -175,7 +175,8 @@ class InstallerTests(unittest.TestCase):
 
     def test_manifest_version_matches_release(self):
         manifest = json.loads((ROOT / 'manifest.json').read_text())
-        self.assertEqual(manifest['version'], '1.4.1')
+        changelog = (ROOT / 'CHANGELOG.md').read_text()
+        self.assertIn(f"## {manifest['version']} - ", changelog)
 
     def test_qml_url_decoding_and_xdg_state_hygiene(self):
         qml_files = [ROOT / 'Panel.qml'] + sorted((ROOT / 'sections').glob('*.qml'))

@@ -72,6 +72,36 @@ Item {
         font.bold: true
         textFormat: Text.PlainText
     }
+    component MiniBtn: Rectangle {
+        id: mb
+        property string label: ''
+        property bool active: false
+        property color accent: root.ink
+        signal clicked()
+        implicitWidth: mbText.implicitWidth + 10
+        implicitHeight: 20
+        radius: 6
+        color: mb.active ? Qt.alpha(mb.accent, Style.selectedFillAlpha)
+             : mbArea.containsMouse ? Style.hoverFill : Style.normalFill
+        border.color: mb.active ? mb.accent
+                    : mbArea.containsMouse ? Style.hoverBorderColor : Style.normalBorderColor
+        Text {
+            id: mbText
+            anchors.centerIn: parent
+            text: mb.label
+            color: mb.active ? root.ink : root.inkDim
+            font.pixelSize: 9
+            font.bold: mb.active
+            textFormat: Text.PlainText
+        }
+        MouseArea {
+            id: mbArea
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: mb.clicked()
+        }
+    }
 
     Column {
         id: column
@@ -189,6 +219,8 @@ Item {
                 id: block
                 required property var modelData
                 required property int index
+                readonly property string key: host.domainKeys[host.domains.indexOf(modelData)]
+                readonly property string snoozeRem: host.snoozeRemaining(key)
                 readonly property bool hovered: blockHover.hovered
                 width: (column.width - 10) / 2
                 height: inner.implicitHeight + 24
@@ -203,50 +235,80 @@ Item {
                 Behavior on border.color { ColorAnimation { duration: 140 } }
                 HoverHandler { id: blockHover }
 
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: host.showPage(block.key)
+                }
+
                 Column {
                     id: inner
                     anchors.fill: parent
                     anchors.margins: 12
                     spacing: 6
 
-                    Row {
+                    Item {
                         width: parent.width
-                        spacing: 8
-                        Text {
-                            text: String(block.index + 1)
-                            color: root.inkDim
-                            font.pixelSize: 12
-                            font.bold: true
-                            width: 14
-                            textFormat: Text.PlainText
-                        }
-                        Heading {
-                            text: block.modelData.sectionTitle.toUpperCase()
-                            font.pixelSize: 13
-                            font.letterSpacing: 1.5
-                            color: block.modelData.tint
-                        }
-                        Label {
+                        height: Math.max(headRow.implicitHeight, cSnooze.implicitHeight)
+                        Row {
+                            id: headRow
+                            anchors.left: parent.left
                             anchors.verticalCenter: parent.verticalCenter
-                            font.pixelSize: 10
-                            text: block.modelData.stale ? 'recorder offline'
-                                                        : block.modelData.headline + ' ' + block.modelData.tag
+                            spacing: 8
+                            Text {
+                                text: String(block.index + 1)
+                                color: root.inkDim
+                                font.pixelSize: 12
+                                font.bold: true
+                                width: 14
+                                textFormat: Text.PlainText
+                            }
+                            Heading {
+                                text: block.modelData.sectionTitle.toUpperCase()
+                                font.pixelSize: 13
+                                font.letterSpacing: 1.5
+                                color: block.modelData.tint
+                            }
+                            Label {
+                                anchors.verticalCenter: parent.verticalCenter
+                                font.pixelSize: 10
+                                text: block.modelData.stale ? 'recorder offline'
+                                                            : block.modelData.headline + ' ' + block.modelData.tag
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: root.severityWord(block.modelData.concern)
+                                color: root.severityColor(block.modelData.concern)
+                                font.pixelSize: 9
+                                font.bold: true
+                                font.letterSpacing: 1
+                                textFormat: Text.PlainText
+                            }
                         }
-                        Item { width: 2; height: 1 }
-                        Label {
+                        Row {
+                            id: cSnooze
+                            anchors.right: parent.right
                             anchors.verticalCenter: parent.verticalCenter
-                            font.pixelSize: 9
-                            visible: block.modelData.constraints.length > 3
-                            text: '+' + (block.modelData.constraints.length - 3) + ' more inside'
-                        }
-                        Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: root.severityWord(block.modelData.concern)
-                            color: root.severityColor(block.modelData.concern)
-                            font.pixelSize: 9
-                            font.bold: true
-                            font.letterSpacing: 1
-                            textFormat: Text.PlainText
+                            spacing: 4
+                            MiniBtn {
+                                visible: block.snoozeRem === ''
+                                accent: block.modelData.tint
+                                label: 'Snooze 15m'
+                                onClicked: host.snoozeDomain(block.key, 15)
+                            }
+                            MiniBtn {
+                                visible: block.snoozeRem === ''
+                                accent: block.modelData.tint
+                                label: '1h'
+                                onClicked: host.snoozeDomain(block.key, 60)
+                            }
+                            MiniBtn {
+                                visible: block.snoozeRem !== ''
+                                active: true
+                                accent: block.modelData.tint
+                                label: 'Snoozed ' + block.snoozeRem + ' ×'
+                                onClicked: host.snoozeDomain(block.key, 0)
+                            }
                         }
                     }
 
@@ -321,12 +383,6 @@ Item {
                         }
                     }
 
-                }
-
-                MouseArea {
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: host.showPage(host.domainKeys[host.domains.indexOf(block.modelData)])
                 }
             }
         }

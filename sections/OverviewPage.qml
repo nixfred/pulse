@@ -2,6 +2,7 @@ import QtQuick
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
+import "Constraints.js" as Constraints
 
 // The page that only exists because all five are together: how is this machine,
 // answered in one glance, with a way into whichever domain the answer implicates.
@@ -36,15 +37,19 @@ Item {
                 readonly property bool worst: host.worst === modelData
                 readonly property bool isPinned: !host.barAuto && host.barSource === key
                 readonly property bool isBarActive: host.barDomain === modelData
+                readonly property string snoozeRem: host.snoozeRemaining(key)
                 readonly property bool hovered: cardHover.hovered
                 readonly property string badgeText: {
                     if (modelData.stale) return 'OFFLINE'
+                    if (cardRect.snoozeRem !== '') return 'SNOOZED ' + cardRect.snoozeRem.toUpperCase()
                     if (cardRect.isPinned) return 'PINNED'
                     if (cardRect.worst && !host.allClear) return 'BOTTLENECK'
                     if (cardRect.isBarActive && host.barAuto) return 'ON BAR'
                     return ''
                 }
-                readonly property color badgeTint: modelData.stale ? Commons.Color.urgent : modelData.tint
+                readonly property color badgeTint: modelData.stale ? Commons.Color.urgent
+                                                 : cardRect.snoozeRem !== '' ? root.inkDim
+                                                 : modelData.tint
 
                 width: grid.width
                 height: 118
@@ -163,11 +168,12 @@ Item {
                             textFormat: Text.PlainText
                         }
 
-                        // The card's own worst reading, named and cleanly elided.
+                        // The card's own worst reading (plus Disk runway when filling), cleanly elided.
                         Text {
                             width: parent.width
                             elide: Text.ElideRight
                             text: cardRect.modelData.constraintLabel + ' · ' + cardRect.modelData.constraintValue
+                                  + (cardRect.key === 'disk' && cardRect.modelData.runwayText ? ' · ' + cardRect.modelData.runwayText : '')
                             color: root.inkDim
                             font.pixelSize: 9
                             textFormat: Text.PlainText
@@ -252,6 +258,6 @@ Item {
         color: root.inkDim
         font.pixelSize: 10
         textFormat: Text.PlainText
-        text: 'Each card opens that domain\'s full dashboard — every reading, table and control in full. Hover any trace to inspect; Constraints ranks all five against one another.'
+        text: Constraints.lastHourMover(host.domains) + '  ·  click a card for its full dashboard  ·  hover any trace to inspect'
     }
 }

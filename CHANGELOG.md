@@ -3,6 +3,43 @@
 The version lives in `manifest.json`. Every release bumps it, adds an entry
 here, and is tagged `vX.Y.Z`: a fix bumps the patch, a new capability the minor.
 
+## 1.5.0 - 2026-12-12
+
+### Added
+- **Domain snooze (15m / 1h / clear) across Bar, Chooser, Constraints, Overview, and IPC.**
+  Temporarily mute a noisy domain (long compile, backup, or model pull) from
+  auto-switching onto the bar icon without pinning another domain permanently.
+  Snooze controls sit directly inside each domain's header row on the right-click
+  Chooser and Constraints pages, surface a `SNOOZED` badge on Overview, and
+  expose `omarchy-shell nixfred.pulse snooze <domain> <minutes>`.
+- **Subtle bar accent pulse on HIGH (`0.85`) crossing while closed.**
+  When any non-snoozed domain crosses from below `0.85` to `>= 0.85` while the
+  panel is closed, the bar entry runs a brief 6-second themed border pulse and
+  clears on open (toggleable under `Settings → The Bar Icon`, no desktop popup spam).
+- **Dynamic "last hour" mover line on Overview.**
+  Replaces the static Overview footer sentence with a live readout of whichever
+  domain moved most over the last hour (CPU busy, RAM climbed, disk busy or
+  throughput, internet latency or download, GPU busy or VRAM), or a quiet summary
+  when all five stayed calm.
+- **Filesystem runway forecast (`full in ~Nd`).**
+  Computes an OLS linear fill slope over 7-day (or 24-hour) capacity history with
+  strict span (`>= 6h`), slope (`>= 0.08%/day`), and `R² >= 0.45` gates so flat
+  disks and transient downloads stay silent while steadily filling filesystems
+  surface `full in ~Nd` on Disk Overview and the Overview Disk card.
+- **Disk history tracks the configured mountpoint.**
+  `disk_pulse.py` now records per-mount capacity samples (`mount_samples` table,
+  7-day retention) alongside `/` and reads `follow-mount` written by `DiskSection`
+  so switching the followed mount updates the history trace and runway within 3s.
+- **AMD and Intel GPU process table via kernel DRM `fdinfo`.**
+  `gpu_pulse.py` now lists per-process VRAM/GTT/system GPU memory for active AMD
+  and Intel cards behind the same demand-driven `want-processes` gate as NVIDIA,
+  deduplicating shared `drm-client-id` file descriptors and skipping runtime-suspended
+  cards so nothing wakes a sleeping dGPU.
+- **One-click "Open portal" button on Network Overview.**
+  Appears on the Network hero card only when connectivity is `portal` or `limited`,
+  launching NetworkManager's configured `[connectivity] uri` (or a safe HTTP
+  fallback) via `xdg-open` through `net_pulse.py portal`.
+
 ## 1.4.1 - 2026-12-12
 
 ### Fixed

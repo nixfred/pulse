@@ -31,6 +31,36 @@ Item {
         font.bold: true
         textFormat: Text.PlainText
     }
+    component SnoozePill: Rectangle {
+        id: sp
+        property string label: ''
+        property bool active: false
+        property color accent: root.ink
+        signal clicked()
+        implicitWidth: spText.implicitWidth + 14
+        implicitHeight: 22
+        radius: 7
+        color: sp.active ? Qt.alpha(sp.accent, Style.selectedFillAlpha)
+             : spArea.containsMouse ? Style.hoverFill : Style.normalFill
+        border.color: sp.active ? sp.accent
+                    : spArea.containsMouse ? Style.hoverBorderColor : Style.normalBorderColor
+        Text {
+            id: spText
+            anchors.centerIn: parent
+            text: sp.label
+            color: sp.active ? root.ink : root.inkDim
+            font.pixelSize: 10
+            font.bold: sp.active
+            textFormat: Text.PlainText
+        }
+        MouseArea {
+            id: spArea
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: sp.clicked()
+        }
+    }
     component Choice: Rectangle {
         id: act
         property string text: ''
@@ -120,19 +150,52 @@ Item {
                 width: column.width
                 spacing: 6
 
-                Row {
-                    spacing: 8
-                    Heading {
-                        text: group.modelData.sectionTitle.toUpperCase()
-                        font.pixelSize: 12
-                        font.letterSpacing: 1.5
-                        color: group.modelData.tint
-                    }
-                    Label {
+                Item {
+                    width: group.width
+                    height: Math.max(groupHead.implicitHeight, snoozeControls.implicitHeight)
+                    Row {
+                        id: groupHead
+                        anchors.left: parent.left
                         anchors.verticalCenter: parent.verticalCenter
-                        font.pixelSize: 10
-                        text: group.modelData.stale ? 'recorder offline'
-                                                    : group.modelData.constraintLabel.toLowerCase() + ' · ' + group.modelData.constraintValue
+                        spacing: 8
+                        Heading {
+                            text: group.modelData.sectionTitle.toUpperCase()
+                            font.pixelSize: 12
+                            font.letterSpacing: 1.5
+                            color: group.modelData.tint
+                        }
+                        Label {
+                            anchors.verticalCenter: parent.verticalCenter
+                            font.pixelSize: 10
+                            text: group.modelData.stale ? 'recorder offline'
+                                                        : group.modelData.constraintLabel.toLowerCase() + ' · ' + group.modelData.constraintValue
+                        }
+                    }
+                    Row {
+                        id: snoozeControls
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 5
+                        readonly property string rem: host.snoozeRemaining(group.key)
+                        SnoozePill {
+                            visible: snoozeControls.rem === ''
+                            accent: group.modelData.tint
+                            label: 'Snooze 15m'
+                            onClicked: host.snoozeDomain(group.key, 15)
+                        }
+                        SnoozePill {
+                            visible: snoozeControls.rem === ''
+                            accent: group.modelData.tint
+                            label: '1h'
+                            onClicked: host.snoozeDomain(group.key, 60)
+                        }
+                        SnoozePill {
+                            visible: snoozeControls.rem !== ''
+                            active: true
+                            accent: group.modelData.tint
+                            label: 'Unsnooze · ' + snoozeControls.rem
+                            onClicked: host.snoozeDomain(group.key, 0)
+                        }
                     }
                 }
                 // Two columns. Twenty readouts in one column does not fit a

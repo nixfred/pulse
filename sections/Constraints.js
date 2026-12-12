@@ -445,3 +445,80 @@ function gpu(g, stale) {
 
     return rank(out)
 }
+
+// Identify the domain whose 1-hour history moved most, for the Overview footer.
+// Reads only the 3600 s bucketed arrays already held by each section.
+function lastHourMover(domains) {
+    if (!domains || !domains.length) return 'Last hour: waiting for history'
+    var best = null
+    function consider(score, text) {
+        if (!isFinite(score) || score <= 0) return
+        if (!best || score > best.score) best = { score: score, text: text }
+    }
+    function colStats(pts, baseCol, peakCol) {
+        var bases = [], peak = -Infinity
+        for (var i = 0; i < pts.length; i++) {
+            var p = pts[i]
+            if (!p) continue
+            var b = p[baseCol], pk = p[peakCol]
+            if (typeof b === 'number' && isFinite(b) && b >= 0) bases.push(b)
+            if (typeof pk === 'number' && isFinite(pk) && pk >= 0 && pk > peak) peak = pk
+        }
+        if (bases.length < 2 || !isFinite(peak)) return null
+        return { base: median(bases, bases[0]), peak: peak }
+    }
+    for (var i = 0; i < domains.length; i++) {
+        var d = domains[i]
+        if (!d || d.stale) continue
+        var key = String(d.prefix || '')
+        var h = d.histories ? d.histories['3600'] : null
+        var pts = h && h.points ? h.points : []
+        if (pts.length < 2) continue
+        if (key === 'cpu') {
+            var cs = colStats(pts, 1, 2)
+            if (cs) {
+                var cd = cs.peak - cs.base
+                if (cd >= 10) consider(cd / 100, 'CPU busy peaked at ' + Math.round(cs.peak) + '% (+' + Math.round(cd) + ' pts)')
+            }
+        } else if (key === 'ram') {
+            var rs = colStats(pts, 1, 2)
+            if (rs) {
+                var rd = rs.peak - rs.base
+                if (rd >= 6) consider((rd * 1.4) / 100, 'RAM climbed to ' + Math.round(rs.peak) + '% (+' + Math.round(rd) + ' pts)')
+            }
+        } else if (key === 'disk') {
+            var ds = colStats(pts, 5, 5)
+            if (ds) {
+                var dd = ds.peak - ds.base
+                if (dd >= 12) consider(dd / 100, 'Disk busy spiked to ' + Math.round(ds.peak) + '% (+' + Math.round(dd) + ' pts)')
+            }
+            var peakIo = Math.max(Number(h.peakRead) || 0, Number(h.peakWrite) || 0)
+            if (peakIo >= 100 * 1024 * 1024) {
+                consider(Math.min(0.85, peakIo / (1024 * 1024 * 1024)), 'Disk throughput peaked at ' + size(peakIo) + '/s')
+            }
+        } else if (key === 'net') {
+            var ns = colStats(pts, 4, 4)
+            if (ns) {
+                var nd = ns.peak - ns.base
+                if (nd >= 25) consider(Math.min(0.9, nd / 150), 'Internet latency spiked to ' + Math.round(ns.peak) + ' ms (+' + Math.round(nd) + ' ms)')
+            }
+            var peakRx = Number(h.peakRx) || 0
+            if (peakRx >= 5 * 1024 * 1024) {
+                consider(Math.min(0.8, peakRx / (60 * 1024 * 1024)), 'Network download peaked at ' + size(peakRx) + '/s')
+            }
+        } else if (key === 'gpu') {
+            var gs = colStats(pts, 1, 2)
+            if (gs) {
+                var gd = gs.peak - gs.base
+                if (gd >= 12) consider(gd / 100, 'GPU busy peaked at ' + Math.round(gs.peak) + '% (+' + Math.round(gd) + ' pts)')
+            }
+            var vs = colStats(pts, 4, 4)
+            if (vs) {
+                var vd = vs.peak - vs.base
+                if (vd >= 10) consider((vd * 1.2) / 100, 'GPU VRAM climbed to ' + Math.round(vs.peak) + '% (+' + Math.round(vd) + ' pts)')
+            }
+        }
+    }
+    if (!best || best.score < 0.10) return 'Last hour: quiet across all five domains'
+    return 'Last hour: ' + best.text
+}

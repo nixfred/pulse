@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import socket
 import sqlite3
@@ -1079,9 +1080,47 @@ def action_flush_dns():
     return {'message': 'DNS cache flushed.'}
 
 
+DEFAULT_PORTAL_URI = 'http://nmcheck.gnome.org/check_network_status.txt'
+
+
+def portal_uri(config_paths=None):
+    """Find NetworkManager's configured connectivity check URI, or a safe HTTP fallback."""
+    if config_paths is None:
+        config_paths = (
+            sorted(Path('/usr/lib/NetworkManager/conf.d').glob('*.conf'))
+            + [Path('/etc/NetworkManager/NetworkManager.conf')]
+            + sorted(Path('/etc/NetworkManager/conf.d').glob('*.conf'))
+        )
+    found = ''
+    for path in config_paths:
+        in_section = False
+        for raw_line in read(path).splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith('#') or line.startswith(';'):
+                continue
+            if line.startswith('[') and line.endswith(']'):
+                in_section = line.lower() == '[connectivity]'
+                continue
+            if in_section and '=' in line:
+                key, _, val = line.partition('=')
+                if key.strip().lower() == 'uri':
+                    candidate = val.strip()
+                    if re.fullmatch(r'https?://[^\s\x00-\x1f"\'<>`\\]{3,512}', candidate):
+                        found = candidate
+    return found or DEFAULT_PORTAL_URI
+
+
+def action_portal():
+    url = portal_uri()
+    if not shutil.which('xdg-open'):
+        raise RuntimeError('No xdg-open on PATH. Open ' + url)
+    subprocess.Popen(['xdg-open', url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    return {'message': 'Opened captive portal check (' + url + ').', 'url': url}
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('action', choices=['daemon', 'snapshot', 'focus', 'latency', 'publicip', 'dns', 'band', 'connection', 'autoconnect', 'rescan', 'flushdns'])
+    parser.add_argument('action', choices=['daemon', 'snapshot', 'focus', 'latency', 'publicip', 'dns', 'band', 'connection', 'autoconnect', 'rescan', 'flushdns', 'portal'])
     parser.add_argument('args', nargs='*')
     a = parser.parse_args()
     os.umask(0o077)
@@ -1094,7 +1133,7 @@ def main():
         value = {'snapshot': lambda: snapshot({'devices': nm_devices(), 'general': nm_general(), 'addresses': addresses(), 'connections': {}, 'networks': wifi_list(), 'band': band_status(), 'dns': resolve_status(), 'provider': dns_provider(), 'routes': routes(), 'talkers': talkers()}, netdev(), {}, default_route(), {'gateway': [], 'internet': []}, tcp_stats(), {}),
                  'focus': lambda: focus(int(arg[0]), arg[1]), 'latency': action_latency, 'publicip': action_public_ip, 'dns': lambda: action_dns(arg[0]),
                  'band': lambda: action_band(arg[0]), 'connection': lambda: action_connection(arg[0], arg[1]), 'autoconnect': lambda: action_autoconnect(arg[0], arg[1]),
-                 'rescan': action_rescan, 'flushdns': action_flush_dns}[a.action]()
+                 'rescan': action_rescan, 'flushdns': action_flush_dns, 'portal': action_portal}[a.action]()
         print(json.dumps(value))
     except Exception as e:
         print(json.dumps({'error': str(e)}))

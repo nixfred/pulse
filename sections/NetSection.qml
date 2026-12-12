@@ -506,8 +506,19 @@ Item {
                             Label{text:root.stale?'Waiting for the net-pulse service.':!root.net.online?'No default route. Nothing is carrying traffic to the internet.':(Model.isWifi(root.net)?root.wifi.ssid+'  ·  '+(root.wifi.band||'')+(root.wifi.channel?' channel '+root.wifi.channel:''):(root.iface.connection||Model.kindName(root.iface.kind)))+'  ·  '+root.iface.name+'  ·  '+((root.iface.addrs4||[])[0]||(root.iface.addrs6||[])[0]||'no address').split('/')[0];color:root.panelText;width:parent.width;elide:Text.ElideRight}
                             Label{text:root.net.online?'Gateway '+(root.iface.gateway||'—')+' · '+Model.ms(root.ping.gateway)+'    Internet '+(root.ping.probe||'1.1.1.1')+' · '+Model.ms(root.ping.internet)+(Model.num(root.ping.loss)>0?'  ·  '+Model.whole(root.ping.loss)+' loss':'')+'    ·  click any address to copy it':'Pings pause until a route appears.';font.pixelSize:10}
                         }
-                        Text {anchors.right:parent.right;anchors.rightMargin:20;anchors.top:parent.top;anchors.topMargin:22;horizontalAlignment:Text.AlignRight;color:Qt.alpha(root.panelText,0.5);font.pixelSize:15;textFormat:Text.PlainText
-                            text:root.stale||!root.net.online?'':Model.isWifi(root.net)?Model.whole(root.wifi.quality)+'\nsignal':Model.mbit(root.iface.speed)+'\nlink'}
+                        Column {anchors.right:parent.right;anchors.rightMargin:20;anchors.top:parent.top;anchors.topMargin:22;spacing:10
+                            Text {anchors.right:parent.right;horizontalAlignment:Text.AlignRight;color:Qt.alpha(root.panelText,0.5);font.pixelSize:15;textFormat:Text.PlainText
+                                text:root.stale||!root.net.online?'':Model.isWifi(root.net)?Model.whole(root.wifi.quality)+'\nsignal':Model.mbit(root.iface.speed)+'\nlink'}
+                            Action {
+                                anchors.right:parent.right
+                                visible: !root.stale && !!root.net.online && (root.net.connectivity === 'portal' || root.net.connectivity === 'limited')
+                                text: 'Open portal →'
+                                implicitHeight: 28
+                                accent: root.themeUrgent
+                                selected: true
+                                onClicked: { root.runAction('portal', [], 'Opening captive portal…'); root.close() }
+                            }
+                        }
                     }
                     Row {width:parent.width;spacing:10
                         Stat{width:(parent.width-30)/4;height:96;label:'LATENCY';value:Model.ms(root.ping.internet);hint:'Gateway '+Model.ms(root.ping.gateway)+' · loss '+Model.whole(root.ping.loss)}

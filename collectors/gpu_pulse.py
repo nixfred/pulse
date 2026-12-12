@@ -348,6 +348,15 @@ def sysfs_driver(device):
         return ''
 
 
+def drm_pdev(card):
+    """PCI bus address (e.g. 0000:06:00.0) for a /sys/class/drm/cardN entry."""
+    device = os.path.join(card, 'device')
+    try:
+        return os.path.basename(os.path.realpath(device))
+    except OSError:
+        return ''
+
+
 def intel_sample(card, previous):
     """Busy from the complement of rc6 deep-idle residency, plus gt clocks."""
     now = time.time()
@@ -372,6 +381,8 @@ def intel_sample(card, previous):
         'vendor': 'intel',
         'name': 'Intel integrated graphics',
         'driver': sysfs_driver(os.path.join(card['path'], 'device')) or 'i915',
+        'pdev': drm_pdev(card['path']),
+        'drmPath': card['path'],
         'busyPct': busy,
         'busyMethod': 'rc6 residency',
         'clockSmMhz': tiles[0]['mhz'] if tiles else None,
@@ -438,6 +449,8 @@ def amd_sample(card):
         'vendor': 'amd',
         'name': read_text(os.path.join(device, 'product_name')) or 'AMD graphics',
         'driver': sysfs_driver(device) or 'amdgpu',
+        'pdev': drm_pdev(card),
+        'drmPath': card,
         'busyPct': read_int(os.path.join(device, 'gpu_busy_percent')),
         'memTotal': total,
         'memUsed': used,
@@ -901,14 +914,14 @@ def processes_wanted():
         return False
 
 
-def process_name(pid):
-    name = read_text('/proc/%d/comm' % pid)
+def process_name(pid, proc_root='/proc'):
+    name = read_text('%s/%d/comm' % (proc_root, pid))
     if not name:
         return ''
     # A command line says far more than the comm for the things that hold VRAM:
     # "llama-server" alone does not say which model is resident.
     try:
-        with open('/proc/%d/cmdline' % pid, 'rb') as handle:
+        with open('%s/%d/cmdline' % (proc_root, pid), 'rb') as handle:
             parts = [p.decode('utf-8', 'replace') for p in handle.read().split(b'\0') if p]
     except OSError:
         parts = []
@@ -920,44 +933,190 @@ def process_name(pid):
     return name if not detail else name + '  ·  ' + detail
 
 
-def process_start(pid):
+def process_start(pid, proc_root='/proc'):
     """Start time in clock ticks, the half of a process's identity that a
     recycled PID cannot forge."""
     try:
-        with open('/proc/%d/stat' % pid) as handle:
+        with open('%s/%d/stat' % (proc_root, pid)) as handle:
             return handle.read().rpartition(')')[2].split()[19]
     except (OSError, IndexError):
         return ''
 
 
+_DRM_SIZE_UNITS = {
+    '': 1, 'b': 1,
+    'kib': 1024, 'mib': 1024 ** 2, 'gib': 1024 ** 3, 'tib': 1024 ** 4,
+    'kb': 1000, 'mb': 1000 ** 2, 'gb': 1000 ** 3, 'tb': 1000 ** 4,
+}
+
+
+def parse_drm_size(raw):
+    """Parse a DRM fdinfo memory value such as '2048 KiB', '2 MiB', or '0'."""
+    parts = str(raw or '').strip().split()
+    if not parts:
+        return 0
+    try:
+        num = float(parts[0])
+    except ValueError:
+        return 0
+    unit = parts[1].lower() if len(parts) > 1 else ''
+    return int(max(0.0, num) * _DRM_SIZE_UNITS.get(unit, 1))
+
+
+def parse_fdinfo(text):
+    """Extract DRM client metadata, memory bytes, and engine times from fdinfo."""
+    info = {}
+    for line in str(text or '').splitlines():
+        if not line.startswith('drm-'):
+            continue
+        key, sep, value = line.partition(':')
+        if sep:
+            info[key.strip()] = value.strip()
+    if not info.get('drm-driver'):
+        return None
+    vram = parse_drm_size(info.get('drm-resident-vram') or info.get('drm-memory-vram') or info.get('drm-resident-vram0') or info.get('drm-memory-local0'))
+    gtt = parse_drm_size(info.get('drm-resident-gtt') or info.get('drm-memory-gtt'))
+    system = parse_drm_size(info.get('drm-resident-system') or info.get('drm-memory-system') or info.get('drm-total-system'))
+    compute_ns = parse_drm_size(info.get('drm-engine-compute'))
+    gfx_ns = parse_drm_size(info.get('drm-engine-gfx') or info.get('drm-engine-render'))
+    return {
+        'driver': info.get('drm-driver', ''),
+        'pdev': info.get('drm-pdev', ''),
+        'clientId': info.get('drm-client-id', ''),
+        'vram': vram,
+        'gtt': gtt,
+        'system': system,
+        'kind': 'compute' if compute_ns > 0 and gfx_ns == 0 else 'graphics',
+    }
+
+
+def _card_runtime_suspended(card):
+    if card.get('asleep'):
+        return True
+    drm_path = card.get('drmPath')
+    if not drm_path:
+        return False
+    return read_text(os.path.join(drm_path, 'device/power/runtime_status')) == 'suspended'
+
+
+def drm_hogs(cards, proc_root='/proc'):
+    """Per-process GPU memory for active AMD and Intel cards via kernel DRM fdinfo.
+
+    Only called behind the demand-driven `want-processes` gate while the GPU
+    hogs tab is open. Runtime-suspended cards are skipped so nothing wakes them.
+    """
+    by_pdev = {}
+    by_driver = {}
+    for card in cards or []:
+        vendor = card.get('vendor')
+        if vendor not in ('amd', 'intel') or _card_runtime_suspended(card):
+            continue
+        pdev = card.get('pdev')
+        if pdev:
+            by_pdev[pdev] = card
+        drv = card.get('driver') or ('amdgpu' if vendor == 'amd' else 'i915')
+        by_driver.setdefault(drv, card)
+    if not by_pdev and not by_driver:
+        return []
+
+    seen_clients = set()
+    totals = {}
+    try:
+        entries = os.listdir(proc_root)
+    except OSError:
+        return []
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        pid = int(entry)
+        fd_dir = os.path.join(proc_root, entry, 'fd')
+        try:
+            fds = os.listdir(fd_dir)
+        except OSError:
+            continue
+        for fd_name in fds:
+            try:
+                target = os.readlink(os.path.join(fd_dir, fd_name))
+            except OSError:
+                continue
+            if not target.startswith('/dev/dri/'):
+                continue
+            parsed = parse_fdinfo(read_text(os.path.join(proc_root, entry, 'fdinfo', fd_name)))
+            if not parsed:
+                continue
+            # If fdinfo names a PCI device, require an exact match so a client
+            # on a runtime-suspended or unrelated GPU is never attributed to a
+            # different active card sharing the same driver.
+            if parsed['pdev']:
+                card = by_pdev.get(parsed['pdev'])
+            else:
+                card = by_driver.get(parsed['driver'])
+            if card is None:
+                continue
+            # Multiple FDs in one process can alias the same DRM client; count once.
+            if parsed['clientId']:
+                client_key = (pid, card.get('id', ''), parsed['clientId'])
+                if client_key in seen_clients:
+                    continue
+                seen_clients.add(client_key)
+            if card.get('vendor') == 'amd':
+                mem_bytes = parsed['vram'] + (parsed['gtt'] if card.get('memUnified') else 0)
+            else:
+                mem_bytes = parsed['vram'] + parsed['system']
+            if mem_bytes <= 0:
+                continue
+            row_key = (pid, card.get('id', ''))
+            acc = totals.setdefault(row_key, {'memBytes': 0, 'kind': 'graphics'})
+            acc['memBytes'] += mem_bytes
+            if parsed['kind'] == 'compute':
+                acc['kind'] = 'compute'
+
+    rows = []
+    for (pid, card_id), acc in totals.items():
+        name = process_name(pid, proc_root)
+        if not name:
+            continue
+        rows.append({
+            'pid': pid,
+            'name': name,
+            'start': process_start(pid, proc_root),
+            'memBytes': acc['memBytes'],
+            'smPct': None,
+            'kind': acc['kind'],
+            'card': card_id,
+            'mine': owned_by_me(pid, proc_root),
+        })
+    return rows
+
+
 def hogs(cards):
     rows = []
-    if not NVML_READY:
-        return rows
-    for index, handle in enumerate(NVML.handles):
-        card_id = 'nvidia:%d' % index
-        for proc in NVML.processes(handle):
-            pid = proc['pid']
-            name = process_name(pid)
-            if not name:
-                continue  # exited between the NVML call and reading /proc
-            rows.append({
-                'pid': pid,
-                'name': name,
-                'start': process_start(pid),
-                'memBytes': proc['memBytes'],
-                'smPct': proc['smPct'],
-                'kind': proc['kind'],
-                'card': card_id,
-                'mine': owned_by_me(pid),
-            })
+    if NVML_READY:
+        for index, handle in enumerate(NVML.handles):
+            card_id = 'nvidia:%d' % index
+            for proc in NVML.processes(handle):
+                pid = proc['pid']
+                name = process_name(pid)
+                if not name:
+                    continue  # exited between the NVML call and reading /proc
+                rows.append({
+                    'pid': pid,
+                    'name': name,
+                    'start': process_start(pid),
+                    'memBytes': proc['memBytes'],
+                    'smPct': proc['smPct'],
+                    'kind': proc['kind'],
+                    'card': card_id,
+                    'mine': owned_by_me(pid),
+                })
+    rows.extend(drm_hogs(cards))
     rows.sort(key=lambda r: (r['memBytes'], r['smPct'] or 0), reverse=True)
     return rows
 
 
-def owned_by_me(pid):
+def owned_by_me(pid, proc_root='/proc'):
     try:
-        return os.stat('/proc/%d' % pid).st_uid == os.getuid()
+        return os.stat('%s/%d' % (proc_root, pid)).st_uid == os.getuid()
     except OSError:
         return False
 

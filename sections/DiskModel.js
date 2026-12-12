@@ -313,3 +313,47 @@ function niceMax(v) {
 // XDG requires an absolute path; a relative one would resolve against
 // whichever working directory the recorder and the panel each happen to have.
 function stateDir(home, xdg) { return (xdg && xdg.charAt(0) === '/' ? xdg : home+'/.local/state')+'/disk-pulse' }
+
+// Estimate days until a filesystem fills from bucketed [ts, ..., usedPct]
+// history points. Strict span, slope and R^2 gates keep transient download
+// spikes and flat disks completely silent.
+function runway(points, currentFreePct) {
+    if (!points || points.length < 12) return null
+    var xs = [], ys = []
+    var t0 = null
+    for (var i = 0; i < points.length; i++) {
+        var p = points[i]
+        if (!p || typeof p[0] !== 'number' || typeof p[4] !== 'number') continue
+        if (!isFinite(p[0]) || !isFinite(p[4])) continue
+        if (t0 === null) t0 = p[0]
+        xs.push((p[0] - t0) / 86400)
+        ys.push(p[4])
+    }
+    var n = xs.length
+    if (n < 12) return null
+    var spanDays = xs[n - 1] - xs[0]
+    if (spanDays < 0.25) return null   // require at least 6 hours of history
+    var sx = 0, sy = 0
+    for (var j = 0; j < n; j++) { sx += xs[j]; sy += ys[j] }
+    var mx = sx / n, my = sy / n
+    var sxx = 0, sxy = 0, syy = 0
+    for (var k = 0; k < n; k++) {
+        var dx = xs[k] - mx, dy = ys[k] - my
+        sxx += dx * dx; sxy += dx * dy; syy += dy * dy
+    }
+    if (sxx <= 0 || syy <= 0) return null
+    var slope = sxy / sxx   // percentage points used per day
+    if (slope < 0.08) return null
+    var r2 = (sxy * sxy) / (sxx * syy)
+    if (r2 < 0.45) return null
+    var freePct = typeof currentFreePct === 'number' && isFinite(currentFreePct)
+        ? clamp(currentFreePct, 0, 100)
+        : clamp(100 - ys[n - 1], 0, 100)
+    if (freePct <= 0) return { days: 0, slopePerDay: slope, r2: r2, label: 'full now' }
+    var days = freePct / slope
+    if (!isFinite(days) || days > 365) return null
+    var label = days < 1 ? 'full in <1 day'
+              : days <= 90 ? 'full in ~' + Math.round(days) + 'd'
+              : 'full in ~' + Math.round(days / 30) + ' mo'
+    return { days: days, slopePerDay: slope, r2: r2, label: label }
+}

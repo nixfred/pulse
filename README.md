@@ -191,6 +191,7 @@ omarchy-shell nixfred.pulse constraints           # the ranking
 omarchy-shell nixfred.pulse modes                 # the readout chooser
 omarchy-shell nixfred.pulse pin auto              # icon follows the constraint
 omarchy-shell nixfred.pulse pin cpu               # or pin it
+omarchy-shell nixfred.pulse snooze cpu 15         # mute cpu from auto for 15 min (0 clears)
 omarchy-shell nixfred.pulse display cpu 2         # that domain's readout
 omarchy-shell nixfred.pulse historyRange ram 86400
 omarchy-shell nixfred.pulse status                # all five, as JSON
