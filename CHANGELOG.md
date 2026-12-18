@@ -3,6 +3,17 @@
 The version lives in `manifest.json`. Every release bumps it, adds an entry
 here, and is tagged `vX.Y.Z`: a fix bumps the patch, a new capability the minor.
 
+## 1.5.1 - 2026-12-18
+
+### Fixed
+- **Power profile changes now persist in Omarchy's AC/battery state file.**
+  `cpu_pulse.py` switched `ActiveProfile` over D-Bus without updating
+  `$XDG_STATE_HOME/omarchy/powerprofiles/{ac,battery}`, so the next boot
+  (`omarchy-powerprofiles-init`) or AC/battery transition reverted to whatever
+  stale profile was saved there. Profile actions now update the matching `ac` or
+  `battery` state file via `UPower.OnBattery` over `busctl` (still zero
+  `powerprofilesctl` calls).
+
 ## 1.5.0 - 2026-12-12
 
 ### Added

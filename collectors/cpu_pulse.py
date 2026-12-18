@@ -300,6 +300,39 @@ _profile = {'value': '', 'at': 0.0, 'stamp': 0.0}
 # 4 ms with no interpreter to tear down, so the profile is read and written
 # that way instead.
 PROFILE_PROPERTY = ['net.hadess.PowerProfiles', '/net/hadess/PowerProfiles', 'net.hadess.PowerProfiles', 'ActiveProfile']
+UPOWER_ON_BATTERY = ['org.freedesktop.UPower', '/org/freedesktop/UPower', 'org.freedesktop.UPower', 'OnBattery']
+
+
+def omarchy_powerprofiles_dir():
+    override = os.environ.get('OMARCHY_POWERPROFILES_STATE_DIR', '')
+    if override:
+        return Path(override)
+    state_home = os.environ.get('XDG_STATE_HOME', '')
+    base = Path(state_home) if os.path.isabs(state_home) else Path.home() / '.local/state'
+    return base / 'omarchy/powerprofiles'
+
+
+def remember_omarchy_profile(name):
+    # Omarchy restores ~/.local/state/omarchy/powerprofiles/{ac,battery} on
+    # login (omarchy-powerprofiles-init) and on AC/battery transitions. Setting
+    # ActiveProfile over D-Bus without updating that file leaves the stale
+    # choice behind so the next boot or power event reverts it.
+    state_dir = omarchy_powerprofiles_dir()
+    if not state_dir.is_dir() and not shutil.which('omarchy-powerprofiles-set'):
+        return
+    try:
+        out = run(['busctl', '--system', 'get-property', *UPOWER_ON_BATTERY, '--json=short'])
+        on_battery = bool(json.loads(out).get('data'))
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError, ValueError, TypeError, AttributeError):
+        on_battery = False
+    key = 'battery' if on_battery else 'ac'
+    try:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        tmp = state_dir / f'.{key}.{os.getpid()}.tmp'
+        tmp.write_text(name + '\n', encoding='utf-8')
+        os.replace(tmp, state_dir / key)
+    except OSError:
+        pass
 
 
 def read_profile():
@@ -578,6 +611,7 @@ def profile(name):
     if not current:
         raise RuntimeError('power-profiles-daemon is not available.')
     if current == name:
+        remember_omarchy_profile(name)
         return {'message': 'Power profile is already '+name+'.'}
 
     def invalidate():
@@ -594,6 +628,7 @@ def profile(name):
         raise RuntimeError('power-profiles-daemon did not respond.')
     if result.returncode:
         raise RuntimeError('Profile change refused: '+(result.stderr.strip().splitlines() or ['no reason given'])[-1][:120])
+    remember_omarchy_profile(name)
     invalidate()
     return {'message': 'Power profile: '+current+' → '+name+'. The clock and temperature will settle over the next few samples.'}
 
