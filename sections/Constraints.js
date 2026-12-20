@@ -3,7 +3,7 @@
 // What is actually holding this machine back, per domain.
 //
 // Every entry is {key, label, value, detail, severity}. `severity` is 0..1 on
-// one shared scale so the four domains can be ranked against each other: 0 is
+// one shared scale so the five domains can be ranked against each other: 0 is
 // "not a constraint", 1 is "this is the thing stopping you". The thresholds
 // below are the point where a reading starts costing you something you would
 // notice, not the point where it becomes alarming — a disk at 85% full is a
@@ -21,6 +21,11 @@ var HIGH = 0.85       // acting on now
 // average that pinned its ramp tied at 1.00 with a dead collector, and the
 // tie-break — first domain wins — meant the dead one could never take the icon.
 var CEILING = 0.97
+
+// A clock correction can leave an old snapshot dated in the future.
+function staleSample(ts, now, maxAge) {
+    return typeof ts !== 'number' || !isFinite(ts) || ts <= 0 || Math.abs(now - ts) > maxAge
+}
 
 function clamp01(n) {
     if (typeof n !== 'number' || !isFinite(n)) return 0
@@ -44,7 +49,7 @@ function deg(n) {
 }
 function size(bytes) {
     if (typeof bytes !== 'number' || !isFinite(bytes) || bytes < 0) return '—'
-    var units = ['B', 'KB', 'MB', 'GB', 'TB'], i = 0, n = bytes
+    var units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'], i = 0, n = bytes
     while (n >= 1024 && i < units.length - 1) { n /= 1024; i++ }
     return (n >= 10 || i === 0 ? Math.round(n) : n.toFixed(1)) + ' ' + units[i]
 }
@@ -88,10 +93,10 @@ function median(values, fallback) {
     if (!values || !values.length) return fallback
     var sorted = [], i
     for (i = 0; i < values.length; i++) {
-        var n = Number(values[i])
+        var n = values[i]
         // Negative samples (-1) are timeout sentinels from net_pulse, not
         // latency readings. Including them pulls the median down toward zero.
-        if (isFinite(n) && n >= 0) sorted.push(n)
+        if (typeof n === 'number' && isFinite(n) && n >= 0) sorted.push(n)
     }
     if (!sorted.length) return fallback
     sorted.sort(function (a, b) { return a - b })
@@ -100,13 +105,14 @@ function median(values, fallback) {
 }
 
 function rank(list) {
-    return list.slice().sort(function (a, b) { return b.severity - a.severity })
-}
-
-function worstOf(list) {
-    var top = null
-    for (var i = 0; i < list.length; i++) if (!top || list[i].severity > top.severity) top = list[i]
-    return top
+    return list.slice().sort(function (a, b) {
+        if (!!a.informational !== !!b.informational) return a.informational ? 1 : -1
+        // Keep the primary reading first on idle machines, even with an
+        // unstable sort implementation. Missing readings come last.
+        if (a.severity !== b.severity) return b.severity - a.severity
+        if ((a.value === '—') !== (b.value === '—')) return a.value === '—' ? 1 : -1
+        return list.indexOf(a) - list.indexOf(b)
+    })
 }
 
 // Short forms for the bar caption. The Constraints page has room for a whole
@@ -149,7 +155,7 @@ function cpu(c, stale) {
         threads ? saturated / threads : 0))
 
     out.push(entry('thermal', 'Package temperature', deg(c.temp),
-        'Sustained heat is what makes a laptop clock down. Above 90°C the processor is trading speed for survival.',
+        'Sustained heat can slow the processor. Compare temperature with clock speed and check which processes are keeping cores busy.',
         ramp(c.temp, 80, 95)))
 
     out.push(entry('pressure', 'Scheduler pressure', pct(some.avg60),
@@ -158,7 +164,7 @@ function cpu(c, stale) {
 
     if (c.profile === 'power-saver') {
         out.push(entry('profile', 'Power profile', 'power-saver',
-            'The machine is deliberately capped. This is a constraint you chose, and switching to balanced lifts it.', 0.4, true))
+            'Power saver limits the processor to conserve battery. Choose Balanced in Processor lab for more headroom.', 0.4, true))
     }
     // throttle is {package, core} counters, not a flag. Testing the object
     // itself is always true, which reported a permanent clock cap on a machine
@@ -202,7 +208,7 @@ function ram(m, stale) {
     }
     var swapRatio = diskTotal ? diskUsed / diskTotal : 0
     out.push(entry('swap', 'Swapped to disk', diskTotal ? size(diskUsed) + ' of ' + size(diskTotal) : 'no disk swap',
-        !diskTotal ? 'There is no swapfile, so memory pressure has nowhere to go but reclaim and the OOM killer.'
+        !diskTotal ? 'No disk swap is configured. Compressed swap in RAM, if enabled, is shown separately.'
                    : swapRatio > 0.05 ? 'Pages have been written out to storage. Touching them again costs a disk read instead of a memory read.'
                                       : 'Nothing meaningful has been written out to storage.',
         diskTotal ? ramp(swapRatio, 0.05, 0.6) : 0.3, !diskTotal))
@@ -235,7 +241,7 @@ function disk(d, mountpoint, primary, drive, stale) {
     var out = []
     var psi = d.psi || {}, some = psi.some || {}, full = psi.full || {}
 
-    if (primary) {
+    if (primary && primary.responsive !== false) {
         out.push(entry('space', 'Free space on ' + (primary.mount || mountpoint), pct(primary.freePct),
             size(primary.free) + ' left of ' + size(primary.total) + '. Under a fifth free, allocation slows and a filesystem like btrfs starts working harder to find room.',
             ramp(primary.freePct, 20, 0)))
@@ -252,7 +258,7 @@ function disk(d, mountpoint, primary, drive, stale) {
     var mounts = d.filesystems || []
     for (var f = 0; f < mounts.length; f++) {
         var fs = mounts[f]
-        if (!fs || fs.remote) continue
+        if (!fs || fs.remote || fs.responsive === false) continue
         if (primary && fs.mount === primary.mount) continue
         var mp = String(fs.mount || '')
         if (mp === '/boot/efi' || mp === '/efi') continue
@@ -324,6 +330,19 @@ function disk(d, mountpoint, primary, drive, stale) {
 }
 
 // ---- Network ------------------------------------------------------------
+function filteredPing(n) {
+    var ping = n.ping || {}
+    var gatewayTypical = median(ping.gatewaySamples, ping.gateway)
+    var tcpRates = n.tcpRates || {}
+    var outSegs = Number(tcpRates.OutSegs) || 0
+    var retrans = Number(tcpRates.RetransSegs) || 0
+    var lossVal = Number(ping.loss) || 0
+    return !!n.online && n.connectivity === 'full' && lossVal > 0 && (
+        (lossVal >= 95 && ((typeof gatewayTypical === 'number' && gatewayTypical >= 0) || outSegs >= 1) && retrans < 0.5)
+        || (outSegs >= 5 && (retrans / outSegs) < 0.01)
+    )
+}
+
 function net(n, stale) {
     if (stale || !n || !n.ts) return offline('Network', 'net-pulse.service')
     var out = []
@@ -349,14 +368,7 @@ function net(n, stale) {
     // active, but discount ICMP loss to informational when live link evidence
     // contradicts it (HTTP connectivity is full AND either ICMP is completely
     // blocked while gateway/TCP works, or active TCP flows with <1% retransmits).
-    var tcpRates = n.tcpRates || {}
-    var outSegs = Number(tcpRates.OutSegs) || 0
-    var retrans = Number(tcpRates.RetransSegs) || 0
-    var lossVal = Number(ping.loss) || 0
-    var icmpFiltered = !!n.online && conn === 'full' && lossVal > 0 && (
-        (lossVal >= 95 && ((typeof gatewayTypical === 'number' && gatewayTypical >= 0) || outSegs >= 1) && retrans < 0.5)
-        || (outSegs >= 5 && (retrans / outSegs) < 0.01)
-    )
+    var icmpFiltered = filteredPing(n)
     var lossSev = ramp(ping.loss, 0, 10)
     out.push(entry('loss', 'Packet loss', pct(ping.loss),
         'Lost packets are re-sent, so loss costs far more than its percentage suggests.'
@@ -378,6 +390,16 @@ function net(n, stale) {
 
 
 // ---- GPU ----------------------------------------------------------------
+
+function throttleName(key) {
+    var names = {
+        idle: 'Idle', appClocks: 'Application clock setting', swPowerCap: 'Power cap',
+        hwSlowdown: 'Hardware slowdown', syncBoost: 'Sync boost',
+        swThermal: 'Thermal (software)', hwThermal: 'Thermal (hardware)',
+        hwPowerBrake: 'Power brake', displayClock: 'Display clock setting'
+    }
+    return names[key] || key
+}
 
 function gpu(g, stale) {
     if (stale || !g || !g.ts) return offline('GPU', 'gpu-pulse.service')
@@ -428,10 +450,12 @@ function gpu(g, stale) {
     var rate = g.throttleRate || {}
     var worstRate = Math.max(rate.thermal || 0, rate.power || 0)
     if (active.length) {
-        out.push(entry('throttle', 'Being held back', active.length + ' reason' + (active.length > 1 ? 's' : ''),
-            'The driver reports the card is currently limited: ' + active.join(', ') + '. ' +
-            'Over the last sample it spent ' + Math.round(worstRate) + ' seconds a minute limited. ' +
-            'Clocks are being traded away, so work takes longer than the hardware could manage.',
+        var measured = typeof rate.power === 'number' || typeof rate.thermal === 'number'
+        var label = active.length === 1 ? throttleName(active[0]) : 'Clock limits'
+        out.push(entry('throttle', label, measured ? Math.round(worstRate) + ' s/min' : 'Active',
+            'The driver reports a clock limit (' + active.map(throttleName).join(', ').toLowerCase() + '). ' +
+            (measured ? 'The GPU spent ' + Math.round(worstRate / 60 * 100) + '% of the last sample at a limit. ' : '') +
+            'Check power draw and temperature against clock speed in the GPU dashboard.',
             ramp(worstRate, 5, 45)))
     } else if (worstRate > 55 && typeof g.powerPct === 'number') {
         // A laptop card permanently at its board limit is a fact about the
@@ -449,7 +473,8 @@ function gpu(g, stale) {
 // Identify the domain whose 1-hour history moved most, for the Overview footer.
 // Reads only the 3600 s bucketed arrays already held by each section.
 function lastHourMover(domains) {
-    if (!domains || !domains.length) return 'Last hour: waiting for history'
+    if (!domains || !domains.length) return 'Waiting for history.'
+    var reporting = 0
     var best = null
     function consider(score, text) {
         if (!isFinite(score) || score <= 0) return
@@ -473,7 +498,8 @@ function lastHourMover(domains) {
         var key = String(d.prefix || '')
         var h = d.histories ? d.histories['3600'] : null
         var pts = h && h.points ? h.points : []
-        if (pts.length < 2) continue
+        if (pts.length < 2 || (h.now && d.now && Math.abs(d.now - h.now) > 3600)) continue
+        reporting++
         if (key === 'cpu') {
             var cs = colStats(pts, 1, 2)
             if (cs) {
@@ -519,6 +545,8 @@ function lastHourMover(domains) {
             }
         }
     }
-    if (!best || best.score < 0.10) return 'Last hour: quiet across all five domains'
-    return 'Last hour: ' + best.text
+    if (!reporting) return 'Waiting for history.'
+    if (!best || best.score < 0.10) return reporting === domains.length
+        ? 'No major changes across all five resources.' : 'No major changes in the available samples.'
+    return best.text
 }

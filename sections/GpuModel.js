@@ -62,22 +62,13 @@ function pstate(v) {
     return 'P' + n + (n === 0 ? ' · maximum' : n >= 8 ? ' · idle' : ' · partial')
 }
 
-function throttleName(key) {
-    var names = {
-        idle: 'Idle', appClocks: 'Application clock setting', swPowerCap: 'Power cap',
-        hwSlowdown: 'Hardware slowdown', syncBoost: 'Sync boost',
-        swThermal: 'Thermal (software)', hwThermal: 'Thermal (hardware)',
-        hwPowerBrake: 'Power brake', displayClock: 'Display clock setting'
-    }
-    return names[key] || key
-}
 
 // ---- the four bar readouts ----------------------------------------------
 // Busy leads because it is what a GPU is for. VRAM is second because on a
 // machine that runs models locally it is the reading that actually stops you:
 // a full card refuses the next load while sitting at 0% busy.
 function readout(g, mode) {
-    if (!g || !g.warm) return '—'
+    if (!g || !g.warm || !g.present) return '—'
     if (g.asleep) return mode === 0 ? 'Asleep' : '—'
     if (mode === 1) return pct(g.memUsedPct)
     if (mode === 2) return temp(g.tempC)

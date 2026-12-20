@@ -958,7 +958,7 @@ def history(db, seconds, now=None, mount='/'):
     now = now or time.time()
     bucket = max(15, seconds/240)
     # Boot is part of each bucket; never connect a line across a reboot.
-    rows = db.execute('SELECT MIN(ts), AVG(read), MAX(read), AVG(write), AVG(used), AVG(util), COUNT(*), boot, CAST(ts/? AS INTEGER) FROM samples WHERE ts>=? AND ts<=? GROUP BY CAST(ts/? AS INTEGER), boot ORDER BY MIN(ts)', (bucket, now-seconds, now, bucket)).fetchall()
+    rows = db.execute('SELECT MIN(ts), AVG(read), MAX(read), AVG(write), AVG(used), AVG(util), COUNT(*), boot, CAST(ts/? AS INTEGER), MAX(write) FROM samples WHERE ts>=? AND ts<=? GROUP BY CAST(ts/? AS INTEGER), boot ORDER BY MIN(ts)', (bucket, now-seconds, now, bucket)).fetchall()
     mount_used = {}
     if mount:
         for bkey, boot, used in db.execute(
@@ -977,7 +977,7 @@ def history(db, seconds, now=None, mount='/'):
         points.append((r[0], r[1], r[2], r[3], used, r[5], r[6], r[7]))
     return {'seconds': seconds, 'bucket': bucket, 'now': now, 'mount': mount or '/', 'points': points,
             'count': sum(r[6] for r in points),
-            'peakRead': max((r[2] or 0 for r in points), default=0), 'peakWrite': max((r[3] or 0 for r in points), default=0)}
+            'peakRead': max((r[2] or 0 for r in points), default=0), 'peakWrite': max((r[9] or 0 for r in rows), default=0)}
 
 def atomic(name, value):
     # A fixed .tmp name inherits whatever mode a previous interrupted write

@@ -1,12 +1,14 @@
 <div align="center">
 
-<img src="docs/img/announce-card.png" width="900" alt="Pulse: one bar icon for four domains. The bar icon reading RAM · FREE HEADROOM beside the Overview panel showing CPU, RAM, Disk and Network cards with live history traces">
-
 # Pulse
 
-**One Omarchy bar icon that always shows you the thing holding your machine back.**
+**Find the bottleneck from one Omarchy bar icon.**
 
-CPU, memory, storage, network and GPU — five dashboards, one widget, zero guessing about which one is the problem.
+Compare CPU, RAM, disk, network and GPU pressure. Open the busiest resource to see what changed.
+
+<img src="docs/img/v1.6/overview.png" width="1000" alt="Pulse highlighting a hot processor beside the five live resource histories">
+
+*Screenshots use simulated readings and an example theme.*
 
 ## [nixfred.com](https://nixfred.com)
 
@@ -22,50 +24,25 @@ CPU, memory, storage, network and GPU — five dashboards, one widget, zero gues
 
 ---
 
-## The idea
+## Start with Overview
 
-A system monitor that shows you five numbers is asking you to do the ranking.
+Left-click Pulse. The left side names the highest pressure reading and explains
+it. Open the dashboard from there or click any resource row, including its chart.
+The five rows stay in the same order. Compare one hour, 24 hours or seven days
+without changing the time range inside a dashboard.
 
-Pulse does the ranking. Every reading across all five domains is scored on one
-shared severity scale, and the bar icon becomes whichever domain is currently
-worst — the chip changes shape, the colour changes with it, and the caption
-says what it is and why:
+In **Auto**, the bar follows the highest pressure among resources you haven't
+snoozed. A small margin prevents rapid switching between similar readings.
+A higher alert level or an offline recorder takes priority immediately.
+When every resource is snoozed, the bar follows the overall leader again.
 
-```
-▨  1.5 GiB          ▨  89°C              ▨  137.3 GiB
-   RAM · LOW HEADROOM   CPU · PACKAGE TEMPERATURE   DISK · FREE SPACE ON /
-```
+## Inspect the evidence
 
-<div align="center">
-<img src="docs/img/bar-icon.png" width="300" alt="The Pulse bar icon showing a RAM chip, 2.1 GiB, and the caption RAM · FULL STALLS">
-</div>
+Open **Constraints** to see the resources ranked by pressure. Select one to keep
+it in view as the readings change. **Follow highest** resumes automatic selection.
+Setup information stays visible without competing for the top spot.
 
-You never choose what to watch. It tells you.
-
-And when you want the detail, all five dashboards are still there,
-whole, behind their own names.
-
-<div align="center">
-<img src="docs/img/overview.png" width="820" alt="Pulse Overview: five cards, one per domain, each with its own chip, readout, verdict and history trace">
-</div>
-
-Each card is that domain's own chip, its own readout in its own grammar, its own
-verdict, and its own history trace. Clicking one opens that domain in full.
-
----
-
-## Constraints — the page that only exists because they are together
-
-Separate monitors can each tell you how they are doing. None of them can
-tell you which one is the problem, because none of them can see the other four.
-
-<div align="center">
-<img src="docs/img/constraints.png" width="820" alt="Constraints page: all four domains ranked worst-first with per-reading severity bars and plain-language explanations">
-</div>
-
-Domains are ranked worst first. Every reading gets a severity bar on one 0–1
-scale, a real value, and a sentence explaining what it costs you — not a
-threshold, an explanation:
+![Pressure ranking and the selected processor readings](docs/img/v1.6/constraints.png)
 
 | Domain | What it watches |
 |---|---|
@@ -75,35 +52,17 @@ threshold, an explanation:
 | **Network** | route out, internet round trip, packet loss, Wi-Fi signal, gateway round trip |
 | **GPU** | video memory in use, sustained load, temperature, and whether the driver is currently holding the card back |
 
-The same scores drive the bar icon, so whatever the icon is showing is always
-the top row of this page.
+## Choose the bar readout
 
----
+Right-click the bar icon or click **Bar** to choose from 23 live readouts.
+Picking one pins that resource and its metric. Choose **Auto** to follow pressure
+again. Snoozing affects Auto only. Overview always shows the overall leader.
 
-## Every readout, priced against live values
+![Bar chooser with all 23 readings and snooze controls](docs/img/v1.6/modes.png)
 
-Right-click the icon. Auto is the default. Below it, every readout of every
-domain, each showing what it would read right now — so you pin against a real
-number rather than a name.
+## Dashboards
 
-<div align="center">
-<img src="docs/img/chooser.png" width="820" alt="Right-click chooser: Auto plus all nineteen readouts across the four domains, each showing its current value">
-</div>
-
-Pinning stops the icon moving. Auto puts it back.
-
----
-
-## Nothing was summarised away
-
-Each domain page is the original plugin's dashboard in full — the same
-sub-tabs, tables, controls and numbers, reading the same recorder and the same
-seven days of history.
-
-<div align="center">
-<img src="docs/img/cpu.png" width="410" alt="CPU page: per-thread load, clocks, temperature, pressure and seven-day history">
-<img src="docs/img/network.png" width="410" alt="Network page: throughput, latency, Wi-Fi detail, interfaces, talkers and usage history">
-</div>
+[Processor dashboard](docs/img/v1.6/cpu.png) · [Network dashboard](docs/img/v1.6/net.png) · [Recorder status](docs/img/v1.6/about.png)
 
 | Page | Tabs |
 |---|---|
@@ -113,19 +72,13 @@ seven days of history.
 | **Network** | Overview · Wi-Fi · Interfaces · Talkers · Data · Network lab · About |
 | **GPU** | Overview · GPU hogs · Graphics lab · About |
 
-Connect to Wi-Fi, kill a memory hoarder, switch power profile, follow a
-different filesystem — all of it still works, because it is the same code.
-
----
-
 ## Settings
 
-Every setting the five domains have, grouped by domain, plus the one decision
-that only exists once they share a bar entry: what the icon follows.
+Choose each resource's default metric without changing the current bar source.
+You can also toggle animation, high pressure alerts and RAM grouping.
+**Followed disk** opens the filesystem selector.
 
-<div align="center">
-<img src="docs/img/settings.png" width="820" alt="Settings page: bar icon source, then per-domain animation, grouping and readout choices">
-</div>
+![Settings with five columns of live values](docs/img/v1.6/settings.png)
 
 Settings live in the widget's own `shell.json` entry, namespaced per domain
 (`cpu.displayMode`, `ram.groupByApp`, `disk.mountpoint`, `gpu.displayMode`, `barSource`), so the
@@ -143,7 +96,7 @@ omarchy plugin add https://github.com/nixfred/pulse.git
 python3 ~/.config/omarchy/plugins/nixfred.pulse/install.py
 ```
 
-Or from a clone of this repo:
+You can also install from a local checkout.
 
 ```bash
 git clone https://github.com/nixfred/pulse.git
@@ -155,31 +108,18 @@ The installer publishes the plugin atomically, installs and starts the five
 collector services, puts the widget on the right of your bar, and disables the
 four plugins it replaces without deleting them.
 
+After upgrading an existing widget, run `omarchy-restart-shell` to reload cached QML.
+
 Requires [Omarchy](https://omarchy.org) with Quickshell, and `python3`.
 
 ---
 
-## No scrolling, ever
+## Navigation
 
-Every page fits on one screen. The panel is handed its real content height and
-grows to the room the screen has, the Constraints page shows each domain's top
-readings with the rest one click away, and the chooser lays all twenty-three readouts
-out in two columns rather than one long list. Use `1`–`9` or `←` / `→` to jump
-between pages and `Esc` to close.
-
-| Page | Height |
-|---|---|
-| About | 572 px |
-| Overview | 711 px |
-| Chooser | 817 px |
-| Constraints | 925 px |
-| RAM | 933 px |
-| Network | 938 px |
-| CPU | 979 px |
-| Settings | 1038 px |
-| Disk | 1043 px |
-
----
+Use `1` through `9` to jump to a page, or `←` and `→` to switch pages.
+`Esc` dismisses a Wi-Fi prompt or the chooser first, then closes the panel.
+Controls stay on screen. Long lists such as network interfaces, hardware
+threads and detailed readings scroll within their own space.
 
 ## IPC
 
@@ -202,58 +142,36 @@ that scraped one of the four plugins needs only to reach one level deeper.
 
 ---
 
-## How it is built
+## How it works
 
-```
-Panel.qml                 bar icon, page switcher, the two merged pages' host
-Model.js                  helpers for the merged chrome only
-sections/
-  Constraints.js          the severity model — the one piece of shared judgement
-  OverviewPage.qml        five cards
-  ConstraintsPage.qml     the ranking
-  ChooserPage.qml         every readout
-  SettingsPage.qml        every setting
-  AboutPage.qml           what this replaced
-  CpuSection.qml          ┐
-  RamSection.qml          │ the four original panels, ported whole
-  DiskSection.qml         │ (plus their chips, graphs and models)
-  NetSection.qml          ┘
-  GpuSection.qml          the one domain with no plugin before Pulse
-collectors/               the five Python recorders and their user units
-```
+`Panel.qml` hosts the bar, keyboard navigation and nine pages.
+`sections/Constraints.js` scores live snapshots on a shared scale.
+The five Python collectors run as independent user services. They keep
+seven days of detailed samples and up to five years of hourly network
+usage. Process tables request extra collection only while visible.
 
-Each section gets a small host bridge supplying the members the original code
-already used — `bar`, `opened`, `setting()`, `close()` — so the ported bodies
-needed no rewriting at all.
-
-**The collectors were deliberately left alone.** Four daemons, four user units,
-four state directories, unchanged, and GPU Pulse added a fifth of each in the
-same shape. The merge stopped at the UI, so it cost no
-recorded history and any one of them can still be debugged on its own.
-
----
+Run `python3 -m unittest discover -s tests` from a checkout. The model
+tests use Bun or Node.js when available. The installer tests run against
+temporary directories with mocked service calls.
 
 ## Versions
 
-The version lives in one place, `manifest.json`. The panel header, the About
-page, the bar tooltip, `omarchy-shell nixfred.pulse status` and the badge at the
-top of this page all read it from there, so none of them can disagree.
-
-Every release bumps it, adds an entry to [CHANGELOG.md](CHANGELOG.md), and is
-tagged `vX.Y.Z` — a fix bumps the patch, a new capability the minor.
+The panel footer, About, the bar tooltip and `omarchy-shell nixfred.pulse status`
+read the version from `manifest.json`. Each release has a matching tag and
+[change log entry](CHANGELOG.md).
 
 ---
 
 ## Credits
 
-Pulse is the merge of four plugins:
+Pulse grew out of four plugins.
 
 - [CPU Pulse](https://github.com/nixfred/omacpu)
 - [RAM Pulse](https://github.com/nixfred/ram.plugin.omarchy)
 - [Disk Pulse](https://github.com/nixfred/disk.pulse)
 - [Net Pulse](https://github.com/nixfred/omanet.plugin.omarchy)
 
-Built for [Omarchy](https://omarchy.org) by Fred Nix.
+Built for [Omarchy](https://omarchy.org) by [Nix](https://nixfred.com).
 
 ## → [nixfred.com](https://nixfred.com)
 

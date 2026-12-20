@@ -245,7 +245,7 @@ function readout(m, mode, mountpoint) {
     var p = primaryOf(m, mountpoint)
     if (mode === 4) return 'R '+tight(m.rates ? m.rates.read : 0)
     if (mode === 5) { var d = driveOf(m, p); return temp(d ? d.temp : null) }
-    if (!p || !has(p.freePct)) return '—'
+    if (!p || p.responsive === false || !has(p.freePct)) return '—'
     if (mode === 1) return pct(p.usedPct)
     if (mode === 2) return size(p.free)
     if (mode === 3) return size(p.used)

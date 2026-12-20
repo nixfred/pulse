@@ -85,17 +85,23 @@ def update_layout(raw):
         entries = layout.setdefault(section, [])
         if not isinstance(entries, list):
             raise ValueError('bar.layout.' + section + ' must be an array.')
-    found = False
+    widget = None
     for section in ('left', 'center', 'right'):
         entries = []
         for entry in layout[section]:
             if entry_id(entry) == PLUGIN_ID:
-                if found:
-                    continue
-                found = True
-            entries.append(entry)
+                # Keep the first position and any saved settings from later
+                # duplicates. A string displays but cannot save inline edits.
+                if widget is None:
+                    widget = {'id': PLUGIN_ID}
+                    entries.append(widget)
+                if isinstance(entry, dict):
+                    for key, value in entry.items():
+                        widget.setdefault(key, value)
+            else:
+                entries.append(entry)
         layout[section] = entries
-    if not found:
+    if widget is None:
         layout['right'].append({'id': PLUGIN_ID})
     return (json.dumps(data, indent=2) + '\n').encode('utf-8')
 
@@ -169,7 +175,7 @@ def stage(source, staging):
             shutil.copy2(path, staging / name)
 
 
-def adopt_working_tree(retired, dest):
+def adopt_working_tree(retired, dest, kept):
     """Move the entries a release does not own from the old tree into the new one.
 
     `omarchy plugin add` clones the plugin into the directory this installer
@@ -183,20 +189,15 @@ def adopt_working_tree(retired, dest):
     else was the user's before this ran and still is.
     """
     if not retired.is_dir():
-        return []
-    kept = []
+        return
     for entry in sorted(retired.iterdir()):
         if entry.name in PAYLOAD:
             continue
         target = dest / entry.name
-        if target.exists():
-            continue
-        try:
-            entry.rename(target)
-        except OSError:
-            continue
+        if target.exists() or target.is_symlink():
+            raise FileExistsError(target)
+        entry.rename(target)
         kept.append(entry.name)
-    return kept
 
 
 def ask_shell_to_rescan():
@@ -234,7 +235,7 @@ def main():
     config = home / '.config/omarchy/shell.json'
     dest = config.parent / 'plugins' / PLUGIN_ID
     units = home / '.config/systemd/user'
-    linked = symlinked_ancestors(config, dest, units)
+    linked = symlinked_ancestors(config, dest, units, *(units / unit for unit in UNITS))
     if linked:
         raise RuntimeError('Resolve symlinked install destinations explicitly '
                            'before installing: ' + ', '.join(linked))
@@ -259,77 +260,35 @@ def main():
         if (units / unit).exists():
             shutil.copy2(units / unit, backup / unit)
 
-    # Stage the whole tree beside the destination and swap it in, so a failure
-    # half way through leaves the running release untouched rather than a new
-    # Panel.qml beside old sections.
-    staging = dest.parent / ('.' + PLUGIN_ID + '.incoming')
-    retired = dest.parent / ('.' + PLUGIN_ID + '.previous')
-    # Entries the release does not own, carried over from the tree it replaced.
-    # Bound here rather than where it is filled in, so the name unpublish()
-    # reads is never the one that is missing.
-    adopted = []
-    shutil.rmtree(staging, ignore_errors=True)
+    def unit_state(verb, unit):
+        return subprocess.run(['systemctl', '--user', verb, '--quiet', unit],
+                              capture_output=True, timeout=10, check=False).returncode == 0
+
+    def restore_service(verb, unit=None):
+        cmd = ['systemctl', '--user', verb] + ([unit] if unit else [])
+        try:
+            subprocess.run(cmd, timeout=30, check=True)
+        except (OSError, subprocess.SubprocessError) as exc:
+            print('Could not restore service state:', exc)
+
+    was_enabled = {u for u in UNITS if unit_state('is-enabled', u)}
+    was_active = {u for u in UNITS if unit_state('is-active', u)}
+    # Unique names leave interrupted installations untouched. Keep the old
+    # release until both the collectors and the bar are configured.
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    transaction = Path(tempfile.mkdtemp(prefix='.' + PLUGIN_ID + '.', dir=dest.parent))
+    staging = transaction / 'incoming'
+    retired = transaction / 'previous'
+    adopted, written, activated = [], [], []
+    published = False
     try:
-        dest.parent.mkdir(parents=True, exist_ok=True)
         staging.mkdir()
         stage(source, staging)
-        shutil.rmtree(retired, ignore_errors=True)
         if dest.exists():
             dest.rename(retired)
         staging.rename(dest)
-        # The release does not own `.git`, `docs/`, `tools/` or the installer
-        # itself, and on a directory `omarchy plugin add` created they are the
-        # user's checkout rather than ours to delete.
-        adopted = adopt_working_tree(retired, dest)
-        # `retired` is NOT deleted here. It is the only copy of the release
-        # that was working a second ago, and phase two can still fail.
-    except Exception:
-        shutil.rmtree(staging, ignore_errors=True)
-        # A failure after the old tree was renamed aside leaves no plugin
-        # directory at all, and the line printed below would be false: the
-        # release that was working a second ago is sitting in `.previous` under
-        # a hidden name the shell never looks at. Put it back before saying
-        # anything, so the message is true and the bar keeps its plugin.
-        if retired.is_dir() and not dest.exists():
-            try:
-                retired.rename(dest)
-            except OSError:
-                pass
-        print('Publication failed; the previous release is still in place. '
-              'Rollback copies: ' + str(backup))
-        raise
-
-    # Everything from here runs with the new tree already live, so a failure
-    # must put the previous one back. Without this, a missing user D-Bus
-    # session (installing over SSH) left the new Panel.qml running with no
-    # collectors and no bar entry, and the installer only printed a path.
-    def unpublish():
-        if not retired.exists():
-            return
-        # Anything the release adopted came from the tree being restored, so it
-        # goes back before that tree is renamed over this one. A rollback that
-        # ate `.git` would be worse than the failure it is undoing.
-        for name in adopted:
-            entry = dest / name
-            if not entry.exists():
-                continue
-            try:
-                entry.rename(retired / name)
-            except OSError:
-                pass
-        shutil.rmtree(dest, ignore_errors=True)
-        retired.rename(dest)
-        for unit in UNITS:
-            saved = backup / unit
-            if saved.is_file():
-                shutil.copy2(saved, units / unit)
-        subprocess.run(['systemctl', '--user', 'daemon-reload'],
-                       capture_output=True, timeout=30, check=False)
-        for unit in UNITS:
-            subprocess.run(['systemctl', '--user', 'restart', unit],
-                           capture_output=True, timeout=30, check=False)
-
-    try:
+        published = True
+        adopt_working_tree(retired, dest, adopted)
         units.mkdir(parents=True, exist_ok=True)
         for unit in UNITS:
             payload = dest / 'collectors' / unit
@@ -348,27 +307,56 @@ def main():
                 raise RuntimeError('Could not point ' + unit + ' at this plugin\'s collector.')
             atomic_write(units / unit, text.encode('utf-8'),
                          stat.S_IMODE(payload.stat().st_mode) & 0o777)
+            written.append(unit)
         subprocess.run(['systemctl', '--user', 'daemon-reload'], check=True, timeout=30)
         for unit in UNITS:
             subprocess.run(['systemctl', '--user', 'enable', unit], check=True, timeout=30)
+            activated.append(unit)
             subprocess.run(['systemctl', '--user', 'restart', unit], check=True, timeout=30)
         if not ask_shell_to_rescan():
             print('The shell did not answer a rescan; it rescans the published tree '
                   'on its own, so this is a notice rather than a failure.')
-        retire_superseded()
         # The bar layout goes through the shell whenever the shell is there to
         # take it. Without a shell (a headless install, a first boot) the file
         # is edited directly, re-read at the moment of writing so a setting
         # saved while the files were being copied is kept.
-        if not place_through_shell():
-            current = config.read_bytes() if config.exists() else b'{}'
+        placed = place_through_shell()
+        current = config.read_bytes() if config.exists() else b'{}'
+        layout = json.loads(current.strip() or b'{}').get('bar', {}).get('layout', {})
+        matches = [entry for key in ('left', 'center', 'right') for entry in layout.get(key, [])
+                   if entry_id(entry) == PLUGIN_ID]
+        if not placed or len(matches) > 1 or (matches and isinstance(matches[0], str)):
             atomic_write(config, update_layout(current), config_mode)
+        retire_superseded()
     except Exception:
-        unpublish()
-        print('Install did not complete; the previous release was put back. '
-              'Rollback copies: ' + str(backup))
+        print('Install failed. Backup:', backup, 'Staging area:', transaction)
+        for unit in activated:
+            if unit not in was_active:
+                restore_service('stop', unit)
+            if unit not in was_enabled:
+                restore_service('disable', unit)
+        # A partial adoption must return every moved entry, even a broken
+        # symlink. Leave the transaction intact if any rename itself fails.
+        for name in adopted:
+            (dest / name).rename(retired / name)
+        if published:
+            dest.rename(staging)
+        if retired.exists():
+            retired.rename(dest)
+        for unit in written:
+            saved = backup / unit
+            if saved.exists():
+                shutil.copy2(saved, units / unit)
+            else:
+                (units / unit).rename(transaction / unit)
+        if written:
+            restore_service('daemon-reload')
+            for unit in activated:
+                if unit in was_active:
+                    restore_service('restart', unit)
+        print('Previous plugin and unit files restored.')
         raise
-    shutil.rmtree(retired, ignore_errors=True)
+    shutil.rmtree(transaction)
     if adopted:
         print('Kept, not published over: ' + ', '.join(adopted))
     print('Installed Pulse. Backup: ' + str(backup))

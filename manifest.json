@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "nixfred.pulse",
   "name": "Pulse",
-  "version": "1.5.1",
+  "version": "1.6.0",
   "author": "Fred Nix",
   "license": "MIT",
-  "description": "CPU, RAM, Disk, Network and GPU in one widget: one auto-switching bar icon, a live summary of all five at the top, and each domain's full dashboard behind its own page.",
+  "description": "Find the busiest resource, compare pressure across CPU, RAM, disk, network and GPU, and open a full dashboard for each.",
   "kinds": [
     "bar-widget"
   ],

@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Controls
 import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
@@ -8,18 +7,7 @@ import "sections"
 import "Model.js" as Model
 import "sections/Constraints.js" as Constraints
 
-// Pulse — one plugin for CPU, RAM, Disk and Network.
-//
-// The four Pulse plugins each grew the same shape: a chip in the bar, a popup
-// with an Overview, a hogs table, a lab of raw numbers and an About. Four
-// widgets meant four bar entries competing for width and four popups to open
-// before you knew what the machine was doing. This merges them without giving
-// anything up: the top page answers "how is the machine" in one glance, and
-// each domain keeps its entire original dashboard behind its own name.
-//
-// Nothing was summarised away. sections/*Section.qml hold the original panels'
-// own code; this file only owns the bar row, the page switcher and the two new
-// pages (Overview and Settings) that only exist because the four are together.
+// Live domain state stays mounted for the bar. Only the open page builds its UI.
 Panel {
     id: root
     moduleName: 'nixfred.pulse'
@@ -28,9 +16,6 @@ Panel {
     implicitWidth: button.implicitWidth
     implicitHeight: button.implicitHeight
 
-    // The page on screen. 'overview' is the summary of all four; the four
-    // domain keys each show that plugin's whole dashboard; settings and about
-    // are the merged pages.
     property string active: 'overview'
     property bool chooseMode: false
     // A status line is a reply to something you just did, so it expires. Left
@@ -53,19 +38,17 @@ Panel {
     readonly property var domains: [cpuSection, ramSection, diskSection, netSection, gpuSection]
     readonly property var domainKeys: ['cpu', 'ram', 'disk', 'net', 'gpu']
 
-    // Theme roles. One decision — the popup text colour — drives the whole
-    // surface, exactly as each of the four plugins did on its own, so the
-    // merged chrome sits in the same visual language as the ported bodies.
     readonly property color ink: Commons.Color.popups.text
-    readonly property color inkDim: Util.alpha(ink, 0.66)
-    readonly property color card: Util.alpha(ink, 0.05)
-    readonly property color cardEdge: Util.alpha(ink, 0.15)
-    readonly property color rule: Util.alpha(ink, 0.14)
-
-    readonly property int pageIndex: {
-        for (var i = 0; i < root.pages.length; i++)
-            if (root.pages[i].key === root.active) return i
-        return 0
+    readonly property color inkDim: Util.alpha(ink, 0.76)
+    readonly property color accent: Commons.Color.accent
+    readonly property color card: Util.alpha(ink, 0.045)
+    readonly property color rule: Util.alpha(ink, 0.13)
+    readonly property int pageIndex: Math.max(0, Model.pageIndex(root.pages, root.active))
+    property int overviewRange: 3600
+    function severityColor(value) {
+        if (value >= Constraints.HIGH) return Commons.Color.urgent
+        if (value >= Constraints.LOW) return Commons.Color.warning || '#d7a439'
+        return root.accent
     }
     // Snooze: temporarily mute a noisy domain (compile, backup, model pull) so
     // Auto lets other domains take the bar without pinning another one forever.
@@ -114,9 +97,10 @@ Panel {
         var mins = Math.max(0, Math.min(480, Math.round(Number(minutes) || 0)))
         if (mins > 0) next[key] = now + mins * 60000
         root.nowMs = now
-        root.setSetting('snoozed', next)
+        var saved = root.setSetting('snoozed', next)
         root.refreshAutoKey()
         var s = root.sectionFor(key)
+        if (!saved) return
         var title = s ? s.sectionTitle : key.toUpperCase()
         root.actionStatus = mins > 0 ? ('Snoozed ' + title + ' on the bar for ' + mins + ' min.') : ('Unsnoozed ' + title + '.')
     }
@@ -197,12 +181,11 @@ Panel {
         var leader = root.activeWorst
         if (!leader) return
         var current = root.sectionFor(root.autoKey)
-        if (!current || leader === current) { root.autoKey = leader.prefix; return }
-        if (root.isSnoozed(current.prefix) && !root.isSnoozed(leader.prefix)) { root.autoKey = leader.prefix; return }
-        if (leader.stale && !current.stale) { root.autoKey = leader.prefix; return }
-        if (leader.concern > current.concern + root.switchMargin) root.autoKey = leader.prefix
+        var muted = current && root.isSnoozed(current.prefix) && !root.isSnoozed(leader.prefix)
+        root.autoKey = Model.nextAutoKey(current, leader, muted, root.switchMargin)
     }
     Component.onCompleted: root.refreshAutoKey()
+    onActiveWorstChanged: Qt.callLater(root.refreshAutoKey)
     Timer { interval: 2000; running: true; repeat: true; onTriggered: root.refreshAutoKey() }
 
     readonly property var barDomain: root.barAuto ? root.autoDomain : (root.sectionFor(root.barSource) || root.autoDomain)
@@ -223,6 +206,16 @@ Panel {
         if (root.barAllClear) return 'ALL CLEAR'
         return root.barDomain.sectionTitle.toUpperCase() + ' · ' + Constraints.shortLabel(root.barDomain.topConstraint)
     }
+    readonly property string barLabel: root.barAuto ? 'Auto' : (barDomain ? barDomain.sectionTitle : barSource)
+    readonly property string barSummary: {
+        var d = root.barDomain
+        if (!d) return 'Waiting for recorders'
+        if (!root.barAuto) return 'Bar pinned to ' + d.sectionTitle + '  ·  ' + d.tag
+        var count = Object.keys(root.activeSnoozes()).length
+        return 'Auto follows ' + d.sectionTitle
+            + (count === root.domains.length ? '  ·  All snoozed, showing highest pressure'
+               : count > 0 ? '  ·  ' + count + ' snoozed' : '')
+    }
     function pinBar(key, mode) {
         // Anything that is not auto or a real domain would persist into
         // shell.json and leave the panel saying "pinned to bogus" with the icon
@@ -231,16 +224,19 @@ Panel {
             root.actionStatus = 'No such readout: ' + key
             return
         }
-        root.setSetting('barSource', key)
-        if (key !== 'auto') {
-            var s = root.sectionFor(key)
-            if (s && mode !== undefined && mode !== null) s.setMode(mode)
-        }
+        var patch = {barSource: key}
+        var s = root.sectionFor(key)
+        if (s && mode !== undefined && mode !== null)
+            patch[key + '.displayMode'] = Math.round(Model.clamp(mode, 0, s.modeCount - 1))
+        return root.saveSettings(patch)
     }
     function setSetting(key, value) {
-        var next = {}
-        for (var k in root.settings) next[k] = root.settings[k]
-        next[key] = value
+        var patch = {}
+        patch[key] = value
+        return root.saveSettings(patch)
+    }
+    function saveSettings(patch) {
+        var next = Object.assign({}, root.settings, patch)
         root.settings = next
         // updateEntryInline returns false when it cannot find this widget's
         // entry — which happens when the layout stores it as a bare string
@@ -253,9 +249,20 @@ Panel {
         if (!saved) root.actionStatus = 'Changed for now, but it could not be saved to shell.json.'
         return saved
     }
-    function openSection(key) { root.chooseMode = false; root.active = key; root.open() }
-    function showPage(key) { root.active = key }
-    function resetScroll() { if (scroller) scroller.contentY = 0 }
+    function showPage(key) {
+        if (Model.pageIndex(root.pages, key) < 0) return false
+        root.chooseMode = false
+        root.active = key
+        return true
+    }
+    function openSection(key) {
+        if (root.showPage(key)) root.open()
+    }
+    function inspect(key) {
+        var s = root.sectionFor(key)
+        if (s) s.tab = 0
+        root.showPage(key)
+    }
     readonly property int liveRecorders: {
         var live = 0
         for (var i = 0; i < root.domains.length; i++) if (root.domains[i] && !root.domains[i].stale) live++
@@ -276,9 +283,9 @@ Panel {
             // Content geometry, so a caller can crop a screenshot to the panel
             // without guessing where it ends.
             panelWidth: panel.contentWidth, panelHeight: panel.contentHeight,
-            // What the page actually needs versus the room the screen gives it. A
-            // page scrolls exactly when contentNeeded exceeds availableHeight.
-            contentNeeded: Math.round(shell.implicitHeight), availableHeight: Math.round(panel.availableCardHeight), availableWidth: Math.round(panel.availableCardWidth),
+            contentNeeded: Math.ceil(shell.implicitHeight * shell.scale), availableHeight: Math.round(panel.availableCardHeight),
+            naturalHeight: Math.ceil(shell.implicitHeight), contentScale: shell.scale,
+            availableWidth: Math.round(panel.availableCardWidth),
             panelX: Math.round(panel.cardOrigin.x), panelY: Math.round(panel.cardOrigin.y),
             // What the entry reserves on the bar, and what it actually draws.
             // The first must never be smaller than the second, or the widget
@@ -294,13 +301,7 @@ Panel {
     }
 
     property string version: ''
-    // Width is what buys height back: the paged tables, the Wi-Fi list, the
-    // interface cards, the thread grid and the storage-lab tiles all lay out in
-    // columns, so a wider panel is a shorter one. 1240 px is the floor that
-    // keeps every fixed page inside a 1000 px-tall laptop screen; on a bigger
-    // display take up to 2000, which is what puts seven interface cards in two
-    // rows instead of four. An IPC panelWidth() call overrides the binding.
-    property int preferredWidth: Math.round(Math.max(1240, Math.min(2000, panel.availableCardWidth - 60)))
+    property int preferredWidth: Math.round(Math.max(1200, Math.min(1580, panel.availableCardWidth - 60)))
     FileView {
         id: manifestFile
         path: decodeURIComponent(String(Qt.resolvedUrl('manifest.json')).replace(/^file:\/\//, ''))
@@ -481,12 +482,6 @@ Panel {
         font.pixelSize: 12
         textFormat: Text.PlainText
     }
-    component Heading: Text {
-        color: root.ink
-        font.pixelSize: 15
-        font.bold: true
-        textFormat: Text.PlainText
-    }
     // Pages are created the first time they are shown and kept while they
     // remain the current page, including through the close fade. Building
     // every dashboard on click is what made the popup take seconds to appear;
@@ -501,55 +496,95 @@ Panel {
         height: item ? item.implicitHeight : 0
         onLoaded: if (item) item.width = Qt.binding(function () { return width })
     }
-    component Action: Rectangle {
-        id: act
-        property string text: ''
-        property bool selected: false
-        property color accent: root.ink
-        property bool hasDot: false
-        property color dotColor: root.ink
-        property bool dotAlert: false
-        signal clicked()
-        implicitWidth: tabRow.implicitWidth + 24
-        implicitHeight: 34
-        radius: 9
-        color: act.selected ? Qt.alpha(accent, Style.selectedFillAlpha) : area.containsMouse ? Style.hoverFill : Style.normalFill
-        border.color: act.selected ? accent : area.containsMouse ? Style.hoverBorderColor : Style.normalBorderColor
-        Behavior on color { ColorAnimation { duration: 120 } }
-        Behavior on border.color { ColorAnimation { duration: 120 } }
+    // Header and page navigation stay in one row, including on the laptop.
+    component Navigation: Item {
+        id: nav
+        implicitHeight: 46
+
         Row {
-            id: tabRow
-            anchors.centerIn: parent
-            spacing: 7
-            Rectangle {
-                visible: act.hasDot
-                width: 6; height: 6; radius: 3
-                anchors.verticalCenter: parent.verticalCenter
-                color: act.dotColor
-                opacity: act.selected || act.dotAlert ? 1 : 0.85
-                SequentialAnimation on opacity {
-                    running: root.opened && act.hasDot && act.dotAlert
-                    loops: Animation.Infinite
-                    NumberAnimation { to: 0.25; duration: 600 }
-                    NumberAnimation { to: 1.0; duration: 600 }
+            id: brand
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 9
+            Canvas {
+                width: 36; height: 34
+                property color strokeTint: root.accent
+                onStrokeTintChanged: requestPaint()
+                onPaint: {
+                    var c = getContext('2d')
+                    c.reset()
+                    c.strokeStyle = strokeTint
+                    c.lineWidth = 2.7
+                    c.lineCap = 'round'
+                    c.lineJoin = 'round'
+                    c.beginPath()
+                    c.moveTo(2, 18); c.lineTo(9, 18); c.lineTo(13, 10)
+                    c.lineTo(18, 29); c.lineTo(23, 4); c.lineTo(27, 18)
+                    c.lineTo(34, 18); c.stroke()
                 }
             }
             Text {
-                id: caption
+                text: 'Pulse'
                 anchors.verticalCenter: parent.verticalCenter
-                text: act.text
-                color: act.selected ? root.ink : root.inkDim
-                font.pixelSize: 12
-                font.bold: act.selected
-                textFormat: Text.PlainText
+                color: root.ink
+                font.pixelSize: 23
+                font.weight: Font.Bold
             }
         }
-        MouseArea {
-            id: area
-            anchors.fill: parent
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: act.clicked()
+        Row {
+            anchors.left: brand.right
+            anchors.leftMargin: 26
+            height: parent.height
+            spacing: 2
+            Repeater {
+                model: root.pages
+                PulseButton {
+                    id: entry
+                    required property var modelData
+                    required property int index
+                    readonly property var domain: root.sectionFor(modelData.key)
+                    readonly property bool alert: !!domain && domain.concern >= Constraints.LOW
+                    anchors.verticalCenter: parent.verticalCenter
+                    flat: true
+                    width: [99, 117, 68, 68, 68, 96, 68, 92, 76][index]
+                    height: 36
+                    text: modelData.label
+                    textSize: 13
+                    selected: !root.chooseMode && modelData.key === root.active
+                    onClicked: root.showPage(modelData.key)
+                    Rectangle {
+                        visible: entry.alert
+                        anchors.right: parent.right
+                        anchors.rightMargin: 5
+                        y: 7
+                        width: 6; height: 6; radius: 3
+                        color: entry.alert ? root.severityColor(entry.domain.concern) : 'transparent'
+                    }
+                }
+            }
+        }
+        Row {
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 16
+            Label {
+                visible: nav.width >= 1240
+                anchors.verticalCenter: parent.verticalCenter
+                color: root.liveRecorders === root.domains.length ? root.inkDim : root.ink
+                text: root.liveRecorders + ' of ' + root.domains.length + ' live'
+                      + (root.uptimeLabel && nav.width >= 1380 ? '   ·   ' + root.uptimeLabel : '')
+            }
+            PulseButton {
+                width: 154
+                text: root.chooseMode ? 'Back to dashboard' : 'Bar  ·  ' + root.barLabel
+                selected: root.chooseMode
+                onClicked: root.chooseMode = !root.chooseMode
+            }
+        }
+        Rectangle {
+            anchors.bottom: parent.bottom
+            width: parent.width
+            height: 1
+            color: root.rule
         }
     }
 
@@ -560,24 +595,24 @@ Panel {
         bar: root.bar
         open: root.opened
         focusTarget: body
-        // Both dimensions are handed the content's real size. KeyboardPanel
-        // fits them to the screen itself (bar and margins already subtracted),
-        // and pre-clamping here is what makes a panel scroll while the screen
-        // still has room.
         contentWidth: panel.fittedContentWidth(root.preferredWidth)
-        contentHeight: panel.fittedContentHeight(shell.implicitHeight)
+        contentHeight: panel.fittedContentHeight(Math.ceil(shell.implicitHeight * shell.scale))
         Item {
             id: body
             anchors.fill: parent
             focus: true
-            Keys.onEscapePressed: { if (root.chooseMode) root.chooseMode = false; else root.close() }
+            Keys.onEscapePressed: {
+                if (root.chooseMode) root.chooseMode = false
+                else if (netSection.typingInput) netSection.cancelPassword()
+                else root.close()
+            }
             Keys.onPressed: function (event) {
                 if (root.chooseMode) return
                 if (netSection && netSection.typingInput) return
-                if (event.key === Qt.Key_Left) {
+                if (event.key === Qt.Key_Left && event.modifiers === Qt.NoModifier) {
                     root.active = root.pages[Math.max(0, root.pageIndex - 1)].key
                     event.accepted = true
-                } else if (event.key === Qt.Key_Right) {
+                } else if (event.key === Qt.Key_Right && event.modifiers === Qt.NoModifier) {
                     root.active = root.pages[Math.min(root.pages.length - 1, root.pageIndex + 1)].key
                     event.accepted = true
                 } else if (event.key >= Qt.Key_1 && event.key <= Qt.Key_9 && event.modifiers === Qt.NoModifier) {
@@ -590,301 +625,95 @@ Panel {
             }
             Rectangle { anchors.fill: parent; anchors.margins: -10; radius: 14; color: Commons.Color.popups.background }
 
-            Flickable {
-                id: scroller
-                anchors.fill: parent
-                clip: true
-                interactive: contentHeight > height
-                contentWidth: width
-                contentHeight: shell.implicitHeight
-                boundsBehavior: Flickable.StopAtBounds
-                flickDeceleration: 6000
-                maximumFlickVelocity: 2600
-                ScrollBar.vertical: ScrollBar {
-                    policy: scroller.contentHeight > scroller.height ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
-                    width: 6
+            // Lay out at the native logical width. Only unusually small
+            // displays or oversized type need a final proportional fit.
+            Column {
+                id: shell
+                width: Math.max(1160, body.width)
+                spacing: 12
+                transformOrigin: Item.TopLeft
+                readonly property real fitWidth: Math.min(1, Math.max(1, body.width) / width)
+                readonly property real fitHeight: panel.availableCardHeight > 0
+                    ? Math.max(1, panel.availableCardHeight - panel.verticalContentInset) / Math.max(1, implicitHeight) : 1
+                scale: Math.min(fitWidth, fitHeight)
+                x: Math.max(0, Math.floor((body.width - width * scale) / 2))
+
+                Navigation { width: parent.width }
+
+                PageLoader {
+                    pageKey: 'constraints'
+                    sourceComponent: Component { ConstraintsPage { host: root } }
                 }
-                onVisibleChanged: if (!visible) contentY = 0
+                PageLoader {
+                    pageKey: 'overview'
+                    sourceComponent: Component { OverviewPage { host: root } }
+                }
+                CpuSection {
+                    id: cpuSection
+                    host: root
+                    width: parent.width
+                    visible: !root.chooseMode && root.active === 'cpu'
+                    height: visible ? implicitHeight : 0
+                }
+                RamSection {
+                    id: ramSection
+                    host: root
+                    width: parent.width
+                    visible: !root.chooseMode && root.active === 'ram'
+                    height: visible ? implicitHeight : 0
+                }
+                DiskSection {
+                    id: diskSection
+                    host: root
+                    width: parent.width
+                    visible: !root.chooseMode && root.active === 'disk'
+                    height: visible ? implicitHeight : 0
+                }
+                NetSection {
+                    id: netSection
+                    host: root
+                    width: parent.width
+                    visible: !root.chooseMode && root.active === 'net'
+                    height: visible ? implicitHeight : 0
+                }
+                GpuSection {
+                    id: gpuSection
+                    host: root
+                    width: parent.width
+                    visible: !root.chooseMode && root.active === 'gpu'
+                    height: visible ? implicitHeight : 0
+                }
+                PageLoader {
+                    pageKey: 'settings'
+                    sourceComponent: Component { SettingsPage { host: root } }
+                }
+                PageLoader {
+                    pageKey: 'about'
+                    sourceComponent: Component { AboutPage { host: root } }
+                }
 
-                Column {
-                    id: shell
-                    // The gutter is reserved unconditionally. Deriving it from
-                    // "is the content taller than the viewport" was a binding
-                    // loop: contentHeight is this Column's implicit height,
-                    // which comes from children whose wrapped text height
-                    // depends on this width. A page landing within 10px of the
-                    // fitted height would drop the gutter, re-wrap a
-                    // paragraph, shrink below the viewport and flip back.
-                    width: scroller.width - 10
-                    spacing: 14
+                PageLoader {
+                    chooser: true
+                    sourceComponent: Component { ChooserPage { host: root } }
+                }
 
-                    // Header: brand waveform mark, product title with live version
-                    // badge, and the verdict pill of whichever page you are on.
-                    Item {
-                        width: parent.width
-                        height: headerRow.implicitHeight
-                        Row {
-                            id: headerRow
-                            anchors.left: parent.left
-                            anchors.right: verdictPill.left
-                            anchors.rightMargin: 12
-                            spacing: 12
-                            // Crisp Pulse ECG telemetry mark (painted once per tint change).
-                            Rectangle {
-                                width: 38; height: 38; radius: 10
-                                anchors.verticalCenter: parent.verticalCenter
-                                color: Qt.alpha(verdictPill.subjectTint, 0.12)
-                                border.color: Qt.alpha(verdictPill.subjectTint, 0.48)
-                                Canvas {
-                                    id: brandMark
-                                    anchors.fill: parent
-                                    property color strokeTint: verdictPill.subjectTint
-                                    onStrokeTintChanged: requestPaint()
-                                    onPaint: {
-                                        var c = getContext('2d'), w = width, h = height, mid = h * 0.54
-                                        c.reset(); c.clearRect(0, 0, w, h)
-                                        c.strokeStyle = strokeTint
-                                        c.lineWidth = 2.0
-                                        c.lineCap = 'round'; c.lineJoin = 'round'
-                                        c.beginPath()
-                                        c.moveTo(5, mid)
-                                        c.lineTo(11, mid)
-                                        c.lineTo(14.5, mid - 3.5)
-                                        c.lineTo(17.5, mid + 5.5)
-                                        c.lineTo(21, mid - 10.5)
-                                        c.lineTo(24.5, mid + 7)
-                                        c.lineTo(27.5, mid)
-                                        c.lineTo(w - 5, mid)
-                                        c.stroke()
-                                    }
-                                }
-                            }
-                            Column {
-                                width: Math.max(180, parent.width - 50)
-                                anchors.verticalCenter: parent.verticalCenter
-                                spacing: 3
-                                Row {
-                                    spacing: 10
-                                    Heading {
-                                        text: {
-                                            if (root.chooseMode) return 'PULSE'
-                                            var s = root.sectionFor(root.active)
-                                            return s ? s.sectionTitle.toUpperCase() + ' PULSE' : 'PULSE'
-                                        }
-                                        font.pixelSize: 19
-                                        font.letterSpacing: 3
-                                        anchors.verticalCenter: parent.verticalCenter
-                                    }
-                                    Rectangle {
-                                        visible: root.version !== ''
-                                        width: verBadge.implicitWidth + 14
-                                        height: 20
-                                        radius: 10
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        color: Qt.alpha(verdictPill.subjectTint, 0.14)
-                                        border.color: Qt.alpha(verdictPill.subjectTint, 0.45)
-                                        Text {
-                                            id: verBadge
-                                            anchors.centerIn: parent
-                                            text: 'v' + root.version
-                                            color: root.ink
-                                            font.family: Style.font.family
-                                            font.pixelSize: 10
-                                            font.bold: true
-                                            font.letterSpacing: 0.5
-                                            textFormat: Text.PlainText
-                                        }
-                                    }
-                                }
-                                Label {
-                                    width: parent.width
-                                    elide: Text.ElideRight
-                                    text: {
-                                        if (root.chooseMode) return 'Choose what the bar icon shows.'
-                                        var s = root.sectionFor(root.active)
-                                        return s ? s.sectionBlurb : 'CPU, memory, storage, network and graphics in one place.'
-                                    }
-                                    font.pixelSize: 11
-                                }
-                            }
-                        }
-                        Rectangle {
-                            id: verdictPill
-                            anchors.right: parent.right
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: Math.min(340, Math.max(176, verdictRow.implicitWidth + 32))
-                            height: 34
-                            radius: 17
-                            // On a domain page the pill speaks for that domain.
-                            // On Overview, Settings or About it speaks for the
-                            // unhappiest domain, which is the reading you most
-                            // need to see without choosing a page first.
-                            readonly property var subject: root.chooseMode ? root.worst : (root.sectionFor(root.active) || root.worst)
-                            readonly property color subjectTint: subject ? subject.tint : root.ink
-                            gradient: Gradient {
-                                orientation: Gradient.Horizontal
-                                GradientStop { position: 0; color: Qt.alpha(verdictPill.subjectTint, 0.20) }
-                                GradientStop { position: 1; color: Qt.alpha(verdictPill.subjectTint, 0.08) }
-                            }
-                            border.color: Qt.alpha(subjectTint, 0.55)
-                            Row {
-                                id: verdictRow
-                                anchors.centerIn: parent
-                                spacing: 8
-                                Item {
-                                    width: 10; height: 10
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    Rectangle {
-                                        anchors.centerIn: parent
-                                        width: 10; height: 10; radius: 5
-                                        color: Qt.alpha(verdictPill.subjectTint, 0.28)
-                                    }
-                                    Rectangle {
-                                        anchors.centerIn: parent
-                                        width: 6; height: 6; radius: 3
-                                        color: verdictPill.subjectTint
-                                        SequentialAnimation on opacity {
-                                            running: root.opened && !!verdictPill.subject && !verdictPill.subject.stale
-                                            loops: Animation.Infinite
-                                            NumberAnimation { to: 0.3; duration: 900 }
-                                            NumberAnimation { to: 1; duration: 900 }
-                                        }
-                                    }
-                                }
-                                Label {
-                                    // On a domain page this is that domain's own
-                                    // phrase. Everywhere else it names the actual
-                                    // constraint, so the pill can never say
-                                    // "cruising" while Constraints says critical.
-                                    width: Math.min(implicitWidth, 290)
-                                    elide: Text.ElideRight
-                                    text: {
-                                        if (!verdictPill.subject) return 'WAITING FOR TELEMETRY'
-                                        if (root.sectionFor(root.active) && !root.chooseMode) return verdictPill.subject.verdict
-                                        if (root.allClear) return 'ALL CLEAR'
-                                        return verdictPill.subject.sectionTitle.toUpperCase() + ' · ' + verdictPill.subject.constraintLabel.toUpperCase()
-                                    }
-                                    color: root.ink
-                                    font.pixelSize: 10
-                                    font.letterSpacing: 0.8
-                                    font.bold: true
-                                }
-                            }
-                        }
-                    }
-
-                    // Page switcher with live per-domain status LEDs + quiet system vitals on right.
-                    Item {
-                        visible: !root.chooseMode
-                        width: parent.width
-                        height: visible ? navRow.implicitHeight : 0
-                        Row {
-                            id: navRow
-                            anchors.left: parent.left
-                            spacing: 7
-                            Repeater {
-                                model: root.pages
-                                Action {
-                                    required property int index
-                                    required property var modelData
-                                    readonly property var dom: root.sectionFor(modelData.key)
-                                    text: modelData.label
-                                    selected: root.active === modelData.key
-                                    accent: dom ? dom.tint : verdictPill.subjectTint
-                                    hasDot: !!dom
-                                    dotColor: dom ? (dom.stale ? Commons.Color.urgent : dom.tint) : root.ink
-                                    dotAlert: !!dom && (dom.stale || dom.concern >= 0.85)
-                                    onClicked: root.active = modelData.key
-                                }
-                            }
-                        }
-                        Row {
-                            visible: parent.width - navRow.implicitWidth > 180
-                            anchors.right: parent.right
-                            anchors.verticalCenter: parent.verticalCenter
-                            spacing: 8
-                            Rectangle {
-                                width: 6; height: 6; radius: 3
-                                anchors.verticalCenter: parent.verticalCenter
-                                color: root.liveRecorders === root.domains.length ? verdictPill.subjectTint : Commons.Color.urgent
-                            }
-                            Label {
-                                font.pixelSize: 10
-                                font.family: Style.font.family
-                                color: root.liveRecorders === root.domains.length ? root.inkDim : Commons.Color.urgent
-                                text: root.liveRecorders + '/' + root.domains.length + ' live'
-                                      + (root.uptimeLabel !== '' ? '  ·  ' + root.uptimeLabel : '')
-                            }
-                        }
-                    }
-
-                    PageLoader {
-                        pageKey: 'constraints'
-                        sourceComponent: Component { ConstraintsPage { host: root } }
-                    }
-                    PageLoader {
-                        pageKey: 'overview'
-                        sourceComponent: Component { OverviewPage { host: root } }
-                    }
-                    CpuSection {
-                        id: cpuSection
-                        host: root
-                        width: parent.width
-                        visible: !root.chooseMode && root.active === 'cpu'
-                        height: visible ? implicitHeight : 0
-                    }
-                    RamSection {
-                        id: ramSection
-                        host: root
-                        width: parent.width
-                        visible: !root.chooseMode && root.active === 'ram'
-                        height: visible ? implicitHeight : 0
-                    }
-                    DiskSection {
-                        id: diskSection
-                        host: root
-                        width: parent.width
-                        visible: !root.chooseMode && root.active === 'disk'
-                        height: visible ? implicitHeight : 0
-                    }
-                    NetSection {
-                        id: netSection
-                        host: root
-                        width: parent.width
-                        visible: !root.chooseMode && root.active === 'net'
-                        height: visible ? implicitHeight : 0
-                    }
-                    GpuSection {
-                        id: gpuSection
-                        host: root
-                        width: parent.width
-                        visible: !root.chooseMode && root.active === 'gpu'
-                        height: visible ? implicitHeight : 0
-                    }
-                    PageLoader {
-                        pageKey: 'settings'
-                        sourceComponent: Component { SettingsPage { host: root } }
-                    }
-                    PageLoader {
-                        pageKey: 'about'
-                        sourceComponent: Component { AboutPage { host: root } }
-                    }
-
-                    PageLoader {
-                        chooser: true
-                        sourceComponent: Component { ChooserPage { host: root } }
-                    }
-
-                    Rectangle { width: parent.width; height: 1; color: root.rule }
+                Rectangle { width: parent.width; height: 1; color: root.rule }
+                Item {
+                    width: parent.width
+                    height: 18
                     Label {
-                        width: parent.width
-                        wrapMode: Text.WordWrap
-                        font.pixelSize: 10
+                        width: parent.width - keysHint.width - 12
+                        elide: Text.ElideRight
                         text: root.actionStatus || (root.chooseMode
-                              ? 'Pick a readout to pin the icon, or Auto to let it follow the constraint  ·  Esc closes'
-                              : (root.barAuto ? 'Icon follows the biggest constraint'
-                                              : 'Icon pinned to ' + (root.barDomain ? root.barDomain.sectionTitle : root.barSource))
-                                + '  ·  right-click it to change  ·  1–9 jump  ·  ← → switch  ·  Esc closes')
+                            ? 'Select a readout to pin it. Snooze only affects Auto.'
+                            : root.barSummary)
+                        color: root.actionStatus ? root.ink : root.inkDim
+                    }
+                    Label {
+                        id: keysHint
+                        anchors.right: parent.right
+                        text: (root.chooseMode ? 'Esc  Back' : '1 to 9  Jump     ← →  Switch     Esc  Close')
+                              + (root.version ? '     ·     v' + root.version : '')
                     }
                 }
             }

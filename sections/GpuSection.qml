@@ -35,8 +35,8 @@ Item {
     readonly property color barInk: root.bar ? root.bar.barForeground : Commons.Color.foreground
     readonly property color barTint: (root.stale && root.barTransparent) ? Util.alpha(root.barInk, 0.55) : root.tint
     readonly property color barCaptionInk: (root.barTransparent && root.stale) ? root.barInk : root.tint
-    readonly property bool cardLive: host.opened && host.active === 'overview' && !root.stale && root.setting('animated', true)
-    readonly property bool opened: host.opened && host.active === root.prefix
+    readonly property bool cardLive: host.opened && !host.chooseMode && host.active === 'overview' && !root.stale && root.setting('animated', true)
+    readonly property bool opened: host.opened && !host.chooseMode && host.active === root.prefix
     readonly property var tabs: ['Overview','GPU hogs','Graphics lab','About']
     readonly property int lastTab: root.tabs.length-1
     function setting(key, fallback) { return host.setting(root.prefix+'.'+key, fallback) }
@@ -53,12 +53,12 @@ Item {
     property string version: ''
     property string themeColors: ''
     readonly property color ink: Commons.Color.popups.text
-    readonly property color inkDim: Util.alpha(ink, 0.66)
-    readonly property color card: Util.alpha(ink, 0.05)
-    readonly property color cardEdge: Util.alpha(ink, 0.15)
+    readonly property color inkDim: host.inkDim
+    readonly property color card: host.card
+    readonly property color cardEdge: host.rule
     readonly property color rule: Util.alpha(ink, 0.14)
     readonly property var rampStops: Ramp.rampStops(root.themeColors)
-    readonly property color heat: Ramp.heatColor(root.themeColors, root.rampStops)
+    readonly property color heat: Ramp.heatColor(root.themeColors, root.rampStops, root.tint, root.ink)
     // VRAM keeps a colour of its own everywhere it appears, because it is a
     // different question from "is it working" and the two must not be read as
     // one number.
@@ -73,12 +73,12 @@ Item {
     property int tab: 0
     property int page: 0
     property int range: 3600
-    property bool chooseMode: false
+    readonly property bool chooseMode: host.chooseMode
     property string actionStatus: ''
     onActionStatusChanged: if (actionStatus !== '') actionStatusExpiry.restart()
     Timer { id: actionStatusExpiry; interval: 8000; onTriggered: root.actionStatus = '' }
     property real now: Date.now()/1000
-    readonly property bool stale: !gpu.ts || now-gpu.ts > 15
+    readonly property bool stale: Constraints.staleSample(gpu.ts, now, 15)
     readonly property int mode: Model.clamp(setting('displayMode',0),0,3)
     readonly property color tint: stale ? Commons.Color.muted : gpu.asleep ? Util.alpha(ink, 0.55) : Ramp.ramp(100 - Ramp.clamp(gpu.busyPct, 0, 100), root.rampStops)
     readonly property var cards: gpu.cards || []
@@ -120,7 +120,7 @@ Item {
         actionProc.running=true
     }
     function status() {
-        return JSON.stringify({opened:opened,version:version,mode:mode,readout:Model.readout(gpu,mode),tint:String(tint),stale:stale,samples:chart.count || 0,tab:tab,chooseMode:chooseMode,present:!!gpu.present,vendor:gpu.vendor,busy:gpu.busyPct,vram:gpu.memUsedPct,temp:gpu.tempC,power:gpu.powerW,cards:cards.length,hogs:rows.length,throttle:(gpu.throttleActive||[]).length,action:actionStatus})
+        return JSON.stringify({opened:opened,version:version,mode:mode,readout:root.headline,tint:String(tint),stale:stale,samples:chart.count || 0,tab:tab,chooseMode:chooseMode,present:!!gpu.present,vendor:gpu.vendor,busy:gpu.busyPct,vram:gpu.memUsedPct,temp:gpu.tempC,power:gpu.powerW,cards:cards.length,hogs:rows.length,throttle:(gpu.throttleActive||[]).length,action:actionStatus})
     }
     onOpenedChanged: if(opened) { snapshotFile.reload(); historyFile.reload() }
     FileView {
@@ -171,7 +171,6 @@ Item {
     readonly property real concern: root.topConstraint ? root.topConstraint.severity : 0
     readonly property string constraintLabel: root.topConstraint ? root.topConstraint.label : 'No constraint'
     readonly property string constraintValue: root.topConstraint ? root.topConstraint.value : '—'
-    readonly property var topConstraints: root.constraints.slice(0, 3)
 
     // ---- demand-driven process scanning -------------------------------
     // Reading which processes hold video memory is cheaper than the CPU
@@ -180,7 +179,6 @@ Item {
     readonly property bool wantsProcesses: root.opened && root.tab === 1
     FileView { id: wantFile; path: root.stateDir + '/want-processes'; printErrors: false }
     function markProcessesWanted() { wantFile.setText(String(Date.now())) }
-    onWantsProcessesChanged: if (root.wantsProcesses) root.markProcessesWanted()
     Timer {
         interval: 10000
         repeat: true
@@ -193,7 +191,7 @@ Item {
     readonly property string tag: root.gpu.asleep ? 'ASLEEP' : Model.modeTag(root.mode)
     property Component barChip: Component { GpuChip {compact:true;busy:root.gpu.busyPct || 0;vram:root.gpu.memUsedPct || 0;asleep:!!root.gpu.asleep;tint:root.barTint;memTint:root.memTint;body:root.barTransparent?'transparent':Commons.Color.background;glint:root.barInk;animate:!root.stale && root.setting('animated',true)} }
     property Component cardChip: Component { GpuChip {width:88;height:88;busy:root.gpu.busyPct || 0;vram:root.gpu.memUsedPct || 0;asleep:!!root.gpu.asleep;tint:root.tint;memTint:root.memTint;body:Commons.Color.popups.background;glint:root.ink;animate:root.cardLive} }
-    property Component cardGraph: Component { GpuHistoryGraph {axesVisible:false;historyData:root.chart;tint:root.tint;heat:root.heat;memTint:root.memTrace;ink:root.ink;surface:Commons.Color.popups.background} }
+    property Component cardGraph: Component { GpuHistoryGraph {axesVisible:false;historyData:root.histories[String(root.host.overviewRange)] || {points:[]};tint:root.tint;heat:root.heat;memTint:root.memTrace;ink:root.ink;surface:Commons.Color.popups.background} }
 
     component Label: Text {
         color:root.inkDim;font.pixelSize:12;textFormat:Text.PlainText
@@ -201,28 +199,16 @@ Item {
     component Heading: Text {
         color:root.ink;font.pixelSize:15;font.bold:true;textFormat:Text.PlainText
     }
-    component Action: Rectangle {
-        id:act
-        property string text:''
-        property bool selected:false
-        property color accent:root.tint
-        signal clicked()
-        implicitWidth:caption.implicitWidth+26;implicitHeight:34
-        radius:9;color:act.selected?Qt.alpha(accent,Style.selectedFillAlpha):area.containsMouse?Style.hoverFill:Style.normalFill
-        border.color:act.selected?accent:area.containsMouse?Style.hoverBorderColor:Style.normalBorderColor
-        Behavior on color {ColorAnimation{duration:120}}
-        Text{id:caption;anchors.centerIn:parent;text:act.text;color:act.selected?root.ink:root.inkDim;font.pixelSize:12;font.bold:act.selected;textFormat:Text.PlainText}
-        MouseArea{id:area;anchors.fill:parent;hoverEnabled:true;cursorShape:Qt.PointingHandCursor;onClicked:act.clicked()}
-    }
+    component Action: PulseButton {}
     component Stat: Rectangle {
         property string label:''
         property string value:''
         property string hint:''
         property int valueSize:20
-        radius:12;color:root.card;border.color:root.cardEdge
-        Column {anchors.fill:parent;anchors.margins:12;spacing:5
-            Label{text:label;font.pixelSize:10;font.letterSpacing:1}
-            Heading{text:value;font.pixelSize:valueSize}
+        radius:9;color:root.card;border.color:root.cardEdge
+        Column {anchors.verticalCenter:parent.verticalCenter;x:12;width:parent.width-24;spacing:3
+            Label{text:label;font.pixelSize:10;font.letterSpacing:0.6;width:parent.width;elide:Text.ElideRight}
+            Heading{text:value;font.pixelSize:valueSize;width:parent.width;elide:Text.ElideRight}
             Label{text:hint;font.pixelSize:10;width:parent.width;elide:Text.ElideRight}
         }
     }
@@ -230,13 +216,13 @@ Item {
     // The dashboard is built the first time this domain is opened and kept
     // while you stay on it, the same as the other four.
     Repeater {
-        model: (host.active === root.prefix && (host.opened || root.dashboard)) ? 1 : 0
+        model: (!host.chooseMode && host.active === root.prefix && (host.opened || root.dashboard)) ? 1 : 0
         onItemAdded: function (index, item) { root.dashboard = item }
         onItemRemoved: function (index, item) { if (root.dashboard === item) root.dashboard = null }
         Column {
             id: mainColumn
             width: root.width
-            spacing: 14
+            spacing: 10
             Row {
                 spacing: 8
                 Repeater {
@@ -245,7 +231,8 @@ Item {
                         required property int index
                         required property string modelData
                         text: modelData
-                        selected: root.tab === index
+                        flat: true
+                    selected: root.tab === index
                         onClicked: root.tab = index
                     }
                 }
@@ -255,34 +242,39 @@ Item {
             Column {
                 width:parent.width;spacing:10;visible:root.tab===0
                 height:visible?implicitHeight:0
-                Rectangle {
-                    width:parent.width;height:170;radius:16;border.color:Qt.alpha(root.tint,0.45)
-                    gradient:Gradient {GradientStop{position:0;color:Qt.alpha(root.tint,0.13)}GradientStop{position:1;color:root.card}}
-                    GpuChip {x:12;y:5;width:160;height:160;busy:root.gpu.busyPct || 0;vram:root.gpu.memUsedPct || 0;asleep:!!root.gpu.asleep;tint:root.tint;memTint:root.memTint;body:Commons.Color.popups.background;glint:root.ink;animate:root.opened && root.tab===0 && !root.stale && root.setting('animated',true)}
-                    Column {x:188;y:20;spacing:6
-                        Label{text:root.gpu.present===false?'NO GPU DETECTED':root.gpu.asleep?'RUNTIME D3 STANDBY':'GRAPHICS BUSY';font.pixelSize:11;font.letterSpacing:2}
-                        Row {spacing:10
-                            Heading{text:root.stale?'—':root.gpu.asleep?'Asleep':Model.pct(root.gpu.busyPct);font.pixelSize:44}
-                            Label{text:root.stale||root.gpu.asleep?'':'busy';font.pixelSize:13;anchors.bottom:parent.bottom;anchors.bottomMargin:10}
+                Row {
+                    width: parent.width
+                    spacing: 10
+                    Rectangle {
+                        id: summary
+                        width: Math.round(parent.width * 0.46)
+                        height: 158; radius: 12; color: root.host.card
+                        GpuChip {x:10;y:23;width:112;height:112;busy:root.gpu.busyPct || 0;vram:root.gpu.memUsedPct || 0;asleep:!!root.gpu.asleep;tint:root.tint;memTint:root.memTint;body:Commons.Color.popups.background;glint:root.ink;animate:root.opened && root.tab===0 && !root.stale && root.setting('animated',true)}
+                        Column {x:134;anchors.verticalCenter:parent.verticalCenter;spacing:5;width:parent.width-300
+                            Label{width:parent.width;elide:Text.ElideRight;text:root.gpu.present===false?'NO GPU DETECTED':root.gpu.asleep?'RUNTIME D3 STANDBY':'GRAPHICS BUSY';font.pixelSize:11;font.letterSpacing:1}
+                            Row {spacing:10
+                                Heading{text:root.stale?'—':root.gpu.asleep?'Asleep':Model.pct(root.gpu.busyPct);font.pixelSize:38}
+                                Label{text:root.stale||root.gpu.asleep?'':'busy';font.pixelSize:13;anchors.bottom:parent.bottom;anchors.bottomMargin:10}
+                            }
+                            Label{width:parent.width;elide:Text.ElideRight;text:(root.gpu.name||'—')+(root.gpu.count>1?'  ·  +'+(root.gpu.count-1)+' more':'');font.pixelSize:12}
+                            Label{width:parent.width;elide:Text.ElideRight;text:root.gpu.driver?'Driver '+root.gpu.driver+'  ·  '+Model.vendorName(root.gpu.vendor):Model.vendorName(root.gpu.vendor);font.pixelSize:10}
                         }
-                        Label{width:Math.max(240,root.width-410);elide:Text.ElideRight;text:(root.gpu.name||'—')+(root.gpu.count>1?'  ·  +'+(root.gpu.count-1)+' more':'');font.pixelSize:12}
-                        Label{width:Math.max(240,root.width-410);elide:Text.ElideRight;text:root.gpu.driver?'Driver '+root.gpu.driver+'  ·  '+Model.vendorName(root.gpu.vendor):Model.vendorName(root.gpu.vendor);font.pixelSize:10}
+                        Column {anchors.right:parent.right;anchors.rightMargin:18;y:20;spacing:4;width:144
+                            Heading{text:root.health;font.pixelSize:13;horizontalAlignment:Text.AlignRight;width:parent.width;wrapMode:Text.WordWrap}
+                            Label{text:root.stale?'':Model.temp(root.gpu.tempC);font.pixelSize:20;horizontalAlignment:Text.AlignRight;width:parent.width;color:root.heat}
+                        }
                     }
-                    Column {anchors.right:parent.right;anchors.rightMargin:18;y:20;spacing:4;width:190
-                        Heading{text:root.health;font.pixelSize:13;horizontalAlignment:Text.AlignRight;width:parent.width;wrapMode:Text.WordWrap}
-                        Label{text:root.stale?'':Model.temp(root.gpu.tempC);font.pixelSize:20;horizontalAlignment:Text.AlignRight;width:parent.width;color:root.heat}
+                    Grid {width: parent.width - summary.width - 10; columns: 2; spacing: 10
+                        Stat{width:(parent.width-10)/2;height:74;label:'VIDEO MEMORY';value:Model.pct(root.gpu.memUsedPct);hint:root.gpu.memUnified?Model.size(root.gpu.memUsed)+' of '+Model.size(root.gpu.memTotal)+' · unified':Model.size(root.gpu.memUsed)+' of '+Model.size(root.gpu.memTotal)}
+                        Stat{width:(parent.width-10)/2;height:74;label:'POWER';value:Model.watts(root.gpu.powerW);hint:root.gpu.powerLimitW&&root.gpu.powerPct!==null&&root.gpu.powerPct!==undefined?Math.round(root.gpu.powerPct)+'% of a '+Math.round(root.gpu.powerLimitW)+' W limit':root.gpu.powerLimitW?'limit '+Math.round(root.gpu.powerLimitW)+' W':'no limit reported'}
+                        Stat{width:(parent.width-10)/2;height:74;label:'CLOCK';value:Model.mhz(root.gpu.clockSmMhz);hint:root.gpu.clockSmMaxMhz&&root.gpu.clockPct!==null&&root.gpu.clockPct!==undefined?Math.round(root.gpu.clockPct)+'% of '+Model.mhz(root.gpu.clockSmMaxMhz):root.gpu.clockSmMaxMhz?'peak '+Model.mhz(root.gpu.clockSmMaxMhz):'peak unknown'}
+                        Stat{width:(parent.width-10)/2;height:74;label:'STATE';value:root.gpu.asleep?'Asleep':root.gpu.dozing?'Idle':Model.pstate(root.gpu.pstate);hint:root.gpu.asleep?'powered down · not being woken':root.gpu.dozing?'letting it power down':(root.gpu.throttleActive||[]).length?'held back · '+(root.gpu.throttleActive||[]).length+' reason(s)':'nothing holding it back'}
                     }
-                }
-                Row {width:parent.width;spacing:10
-                    Stat{width:(parent.width-30)/4;height:90;label:'VIDEO MEMORY';value:Model.pct(root.gpu.memUsedPct);hint:root.gpu.memUnified?Model.size(root.gpu.memUsed)+' of '+Model.size(root.gpu.memTotal)+' · unified':Model.size(root.gpu.memUsed)+' of '+Model.size(root.gpu.memTotal)}
-                    Stat{width:(parent.width-30)/4;height:90;label:'POWER';value:Model.watts(root.gpu.powerW);hint:root.gpu.powerLimitW&&root.gpu.powerPct!==null&&root.gpu.powerPct!==undefined?Math.round(root.gpu.powerPct)+'% of a '+Math.round(root.gpu.powerLimitW)+' W limit':root.gpu.powerLimitW?'limit '+Math.round(root.gpu.powerLimitW)+' W':'no limit reported'}
-                    Stat{width:(parent.width-30)/4;height:90;label:'CLOCK';value:Model.mhz(root.gpu.clockSmMhz);hint:root.gpu.clockSmMaxMhz&&root.gpu.clockPct!==null&&root.gpu.clockPct!==undefined?Math.round(root.gpu.clockPct)+'% of '+Model.mhz(root.gpu.clockSmMaxMhz):root.gpu.clockSmMaxMhz?'peak '+Model.mhz(root.gpu.clockSmMaxMhz):'peak unknown'}
-                    Stat{width:(parent.width-30)/4;height:90;label:'STATE';value:root.gpu.asleep?'Asleep':root.gpu.dozing?'Idle':Model.pstate(root.gpu.pstate);hint:root.gpu.asleep?'powered down · not being woken':root.gpu.dozing?'letting it power down':(root.gpu.throttleActive||[]).length?'held back · '+(root.gpu.throttleActive||[]).length+' reason(s)':'nothing holding it back'}
                 }
                 Rectangle {width:parent.width;height:214;radius:14;color:root.card;border.color:root.cardEdge
                     Column {anchors.fill:parent;anchors.margins:14;spacing:9
                         Row {width:parent.width;spacing:7
-                            Heading{text:'HISTORY';font.pixelSize:13;width:parent.width-260;anchors.verticalCenter:parent.verticalCenter}
+                            Heading{text:'History';font.pixelSize:14;width:parent.width-260;anchors.verticalCenter:parent.verticalCenter}
                             Repeater{model:[{t:'1 hour',s:3600},{t:'24 hours',s:86400},{t:'7 days',s:604800}]
                                 Action{required property var modelData;text:modelData.t;selected:root.range===modelData.s;implicitHeight:28;onClicked:root.range=modelData.s}
                             }
@@ -390,9 +382,9 @@ Item {
                         Heading{text:'WHAT IS LIMITING IT';font.pixelSize:13}
                         Label{width:parent.width;wrapMode:Text.WordWrap;font.pixelSize:11
                             text:(root.gpu.throttleActive||[]).length
-                                ? 'Right now: '+(root.gpu.throttleActive||[]).map(Model.throttleName).join(', ')+'.'
+                                ? 'Right now: '+(root.gpu.throttleActive||[]).map(Constraints.throttleName).join(', ')+'.'
                                 : (root.gpu.throttleReasons||[]).length
-                                  ? 'Nothing is holding the card back. The driver reports only '+(root.gpu.throttleReasons||[]).map(Model.throttleName).join(', ')+', which describes how it is set up rather than a limit being hit.'
+                                  ? 'Nothing is holding the card back. The driver reports only '+(root.gpu.throttleReasons||[]).map(Constraints.throttleName).join(', ')+', which describes how it is set up rather than a limit being hit.'
                                   : 'Nothing is holding the card back.'}
                         Row{spacing:16
                             Label{font.pixelSize:11;text:'Power limited: '+Model.perMinute((root.gpu.throttleRate||{}).power)}

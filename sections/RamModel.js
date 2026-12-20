@@ -123,10 +123,9 @@ function size(v) {
 }
 function readout(m, mode) {
     if (!m || !m.total) return '—'
-    if (mode === 1) return Number(m.usedPct).toFixed(1)+'%'
-    if (mode === 2) return gib(m.used)+' GiB'
-    if (mode === 3) return gib(m.available)+' GiB'
-    return Number(m.availablePct).toFixed(1)+'%'
+    var value = [m.availablePct, m.usedPct, m.used, m.available][mode]
+    if (typeof value !== 'number' || !isFinite(value)) return '—'
+    return mode >= 2 ? gib(value)+' GiB' : pct(value)
 }
 function modeName(mode) { return ['% available', '% used', 'Amount used', 'Amount available'][mode] || '% available' }
 function pct(v) { return (Number(v)||0).toFixed(1)+'%' }

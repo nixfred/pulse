@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls as Controls
 import QtQuick.Controls
 import Quickshell.Networking
 import Quickshell
@@ -38,8 +39,8 @@ Item {
     // the headline directly above it already follows. The chip still dims, and
     // the word OFFLINE is what carries the state.
     readonly property color barCaptionInk: (root.barTransparent && root.stale) ? root.barInk : root.tint
-    readonly property bool cardLive: host.opened && host.active === 'overview' && !root.stale && root.setting('animated', true)
-    readonly property bool opened: host.opened && host.active === root.prefix
+    readonly property bool cardLive: host.opened && !host.chooseMode && host.active === 'overview' && !root.stale && root.setting('animated', true)
+    readonly property bool opened: host.opened && !host.chooseMode && host.active === root.prefix
     readonly property var tabs: ['Overview','Wi-Fi','Interfaces','Talkers','Data','Network lab','About']
     readonly property int lastTab: root.tabs.length-1
     function setting(key, fallback) { return host.setting(root.prefix+'.'+key, fallback) }
@@ -50,11 +51,8 @@ Item {
     property Item dashboard: null
     implicitHeight: dashboard ? dashboard.implicitHeight : 0
 
-    // Columns are taken from the width the panel actually has, not fixed. On
-    // a 1600 px laptop screen that is 3 interface cards and 2 network rows; on
-    // a 5120 px ultrawide it is more of each, which is what keeps seven
-    // interfaces inside a 1400 px-tall screen instead of stacking three rows.
-    readonly property int ifaceColumns: Math.max(2, Math.min(6, Math.floor((root.width + 12) / 400)))
+    // Leave space for all three actions and the full address on each link.
+    readonly property int ifaceColumns: Math.max(2, Math.min(4, Math.floor((root.width + 2) / 510)))
     readonly property int wifiColumns: Math.max(2, Math.min(4, Math.floor((root.width + 12) / 620)))
     readonly property string stateDir: Model.stateDir(Quickshell.env('HOME'), Quickshell.env('XDG_STATE_HOME'))
     readonly property string helper: decodeURIComponent(String(Qt.resolvedUrl('../collectors/net_pulse.py')).replace(/^file:\/\//,''))
@@ -66,21 +64,21 @@ Item {
     property int wifiPage: 0
     property int range: 3600
     property int usageRange: 86400
-    property bool chooseMode: false
+    readonly property bool chooseMode: host.chooseMode
     property string actionStatus: ''
     onActionStatusChanged: if (actionStatus !== '') actionStatusExpiry.restart()
     Timer { id: actionStatusExpiry; interval: 8000; onTriggered: root.actionStatus = '' }
     readonly property bool typingInput: root.opened && root.tab === 1 && root.passwordSsid !== ''
     property real now: Date.now()/1000
-    readonly property bool stale: !net.ts || now-net.ts > 12
+    readonly property bool stale: Constraints.staleSample(net.ts, now, 12)
     readonly property int mode: Model.clamp(setting('displayMode',0),0,4)
     readonly property real health: stale ? 50 : Model.health(net)
     // The link ramp takes the theme's own red, yellow and green. The shell
     // exposes neither green nor yellow, so they come from the theme's palette
     // file; Model.rampStops lifts a muted one and keeps the built-in ramp for
     // a theme whose three stops are really one colour.
-    property string palette: ''
-    readonly property var rampStops: Model.rampStops(palette)
+    property string paletteText: ''
+    readonly property var rampStops: Model.rampStops(paletteText)
     readonly property color tint: stale ? Commons.Color.muted : Model.ramp(health, rampStops)
     readonly property string chipKind: stale || !net.online ? 'offline' : (Model.isWifi(net) ? 'wifi' : 'ethernet')
     readonly property real activity: Model.clamp(((net.rates||{}).rx||0)/8e6, 0, 1)
@@ -129,10 +127,10 @@ Item {
     readonly property color accentBorder: Model.mix(panelBg, themeAccent, 0.34)
     readonly property color accentHot: Model.mix(themeAccent, panelText, 0.45)
     readonly property color cardBorder: Model.mix(panelBg, Commons.Color.popups.border, 0.5)
-    readonly property color hairline: Model.mix(panelBg, panelText, 0.17)
+    readonly property color hairline: host.rule
     readonly property color hairlineHot: Model.mix(panelBg, panelText, 0.33)
     readonly property color gridLine: Model.mix(panelBg, panelText, 0.12)
-    readonly property color bodyText: Commons.Color.muted
+    readonly property color bodyText: host.inkDim
     readonly property color dimText: Model.mix(panelBg, Commons.Color.muted, 0.72)
     readonly property color captionText: Model.mix(panelBg, panelText, 0.78)
 
@@ -167,7 +165,7 @@ Item {
         try { var s=WifiSecurityType.toString(value); return s==='None'?'Open':s } catch(e) { return '' }
     }
     function mergeWifi(scan, objects) {
-        var out=[], seen={}
+        var out=[], seen=Object.create(null)
         for (var i=0;i<scan.length;i++) {
             var r=Object.assign({}, scan[i]), o=r.hidden?null:netObj(r.ssid)
             r.known=o?!!o.known:false; r.connected=o?!!o.connected:!!r.inUse; r.changing=o?!!o.stateChanging:false; r.actionable=!!o
@@ -176,6 +174,7 @@ Item {
         for (var j=0;j<objects.length;j++) {
             var n=objects[j]
             if(!n || !n.name || seen[n.name]) continue
+            seen[n.name]=true
             out.push({ssid:n.name,hidden:false,aps:1,inUse:!!n.connected,bands:[],band:'',channel:0,freq:0,rate:0,width:0,signal:Math.round((n.signalStrength||0)*100),security:securityName(n.security),known:!!n.known,connected:!!n.connected,changing:!!n.stateChanging,actionable:true})
         }
         out.sort(function(a,b){ if(a.connected!==b.connected) return a.connected?-1:1; if(a.known!==b.known) return a.known?-1:1; return b.signal-a.signal })
@@ -215,14 +214,18 @@ Item {
         if(needsPassphrase(row) && !row.known){ passwordSsid=row.ssid; passwordText=''; return }
         wifiAct('connect',row.ssid)
     }
-    function wifiDone(message) { wifiTimeout.stop(); wifiKind=''; wifiSsid=''; passwordSsid=''; actionStatus=message }
+    function cancelPassword() {
+        passwordText = ''
+        passwordSsid = ''
+    }
+    function wifiDone(message) { wifiTimeout.stop(); wifiKind=''; wifiSsid=''; cancelPassword(); actionStatus=message }
     function wifiFailed(reason) {
         var ssid=wifiSsid, row=null
         for (var i=0;i<wifiRows.length;i++) if(wifiRows[i].ssid===ssid) row=wifiRows[i]
         var secured=row?needsPassphrase(row):true
         var text=reason===ConnectionFailReason.NoSecrets&&secured?'needs a passphrase':reason===ConnectionFailReason.WifiAuthTimeout&&secured?'rejected the passphrase':reason===ConnectionFailReason.WifiNetworkLost?'went out of range':'refused the connection'
         wifiDone(ssid+' '+text+'.')
-        if(secured && (reason===ConnectionFailReason.NoSecrets || reason===ConnectionFailReason.WifiAuthTimeout)) { passwordSsid=ssid; passwordText='' }
+        if(opened && tab===1 && secured && (reason===ConnectionFailReason.NoSecrets || reason===ConnectionFailReason.WifiAuthTimeout)) { passwordSsid=ssid; passwordText='' }
     }
     function syncScanner() {
         var want=opened && tab===1 && !chooseMode && wifiDevice
@@ -262,10 +265,15 @@ Item {
         root.close()
     }
     function status() {
-        return JSON.stringify({version:version,opened:opened,mode:mode,readout:Model.readout(net,mode),tint:String(tint),stale:stale,online:!!net.online,health:health,iface:iface.name||'',kind:chipKind,ssid:wifi.ssid||'',rx:(net.rates||{}).rx||0,tx:(net.rates||{}).tx||0,latency:ping.internet,samples:chart.count||0,tab:tab,chooseMode:chooseMode,networks:wifiRows.length,interfaces:(net.interfaces||[]).length,talkers:rows.length,wifiAction:wifiKind,action:actionStatus,usageRange:usageRange,usedRx:usageChart.totalRx||0,usedTx:usageChart.totalTx||0,usedFor:usageChart.recorded||0})
+        return JSON.stringify({version:version,opened:opened,mode:mode,readout:root.headline,tint:String(tint),stale:stale,online:!!net.online,health:health,iface:iface.name||'',kind:chipKind,ssid:wifi.ssid||'',rx:(net.rates||{}).rx||0,tx:(net.rates||{}).tx||0,latency:ping.internet,samples:chart.count||0,tab:tab,chooseMode:chooseMode,networks:wifiRows.length,interfaces:(net.interfaces||[]).length,talkers:rows.length,wifiAction:wifiKind,action:actionStatus,usageRange:usageRange,usedRx:usageChart.totalRx||0,usedTx:usageChart.totalTx||0,usedFor:usageChart.recorded||0})
     }
-    onOpenedChanged: { if(opened){ snapshotFile.reload(); historyFile.reload(); usageFile.reload() } syncScanner() }
-    onTabChanged: { page=0; wifiPage=0; syncScanner(); if(host && host.resetScroll) host.resetScroll() }
+    onOpenedChanged: {
+        if (opened) { snapshotFile.reload(); historyFile.reload(); usageFile.reload() }
+        else cancelPassword()
+        syncScanner()
+    }
+    onTabChanged: { page=0; wifiPage=0; cancelPassword(); syncScanner() }
+    onWifiPageChanged: cancelPassword()
     onChooseModeChanged: syncScanner()
     onWifiDeviceChanged: syncScanner()
     Component.onDestruction: if(scanDevice) scanDevice.scannerEnabled=false
@@ -291,7 +299,7 @@ Item {
         path:Quickshell.env('HOME')+'/.local/state/omarchy/current/theme/colors.toml'
         watchChanges:true; printErrors:false
         onFileChanged:reload()
-        onLoaded:root.palette=text()
+        onLoaded:root.paletteText=text()
     }
     // The shell reads colors.toml once at startup and is pushed later palettes
     // over IPC, so the watcher alone would strand the ramp on the previous
@@ -355,7 +363,6 @@ Item {
     readonly property bool wantsProcesses: root.opened && (root.tab === 3 || root.tab === 5)
     FileView { id: wantFile; path: root.stateDir + '/want-processes'; printErrors: false }
     function markProcessesWanted() { wantFile.setText(String(Date.now())) }
-    onWantsProcessesChanged: if (root.wantsProcesses) root.markProcessesWanted()
     Timer {
         interval: 10000
         repeat: true
@@ -364,7 +371,7 @@ Item {
         onTriggered: root.markProcessesWanted()
     }
     // What is holding this domain back, ranked worst first. The severity
-    // scale is shared across all four domains, so the bar icon and the
+    // scale is shared across all five domains, so the bar icon and the
     // Constraints page agree on which one is actually the bottleneck.
     readonly property var constraints: Constraints.net(root.net, root.stale)
     // The worst row that is actually a constraint, skipping the rows that only
@@ -373,33 +380,15 @@ Item {
     readonly property real concern: root.topConstraint ? root.topConstraint.severity : 0
     readonly property string constraintLabel: root.topConstraint ? root.topConstraint.label : 'No constraint'
     readonly property string constraintValue: root.topConstraint ? root.topConstraint.value : '—'
-    // Sliced once per data change. Slicing inside a Repeater's model binding
-    // hands it a new array identity on every evaluation, which destroys and
-    // rebuilds every delegate each time.
-    readonly property var topConstraints: root.constraints.slice(0, 3)
     readonly property string headline: root.stale ? '—' : Model.readout(root.net, root.mode)
     readonly property string tag: Model.modeTag(root.net, root.mode)
     property Component barChip: Component { NetChip {compact:true;body:root.barTransparent?'transparent':Commons.Color.bar.background;kind:root.chipKind;level:root.health/100;activity:root.activity;tint:root.barTint;stops:root.rampStops;animate:!root.stale && root.setting('animated',true)} }
     property Component cardChip: Component { NetChip {width:88;height:88;body:Commons.Color.popups.background;kind:root.chipKind;level:root.health/100;activity:root.activity;tint:root.tint;stops:root.rampStops;animate:root.cardLive} }
-    property Component cardGraph: Component { NetHistoryGraph {axesVisible:false;historyData:root.chart;tint:root.tint;latencyTint:root.themeUrgent;upTint:root.themeAccent;axisText:root.dimText;gridLine:root.gridLine;tipBackground:Commons.Color.tooltip.background;tipBorder:Commons.Color.tooltip.border;tipText:Commons.Color.tooltip.text} }
+    property Component cardGraph: Component { NetHistoryGraph {axesVisible:false;historyData:root.histories[String(root.host.overviewRange)] || {points:[]};tint:root.tint;latencyTint:root.themeUrgent;upTint:root.themeAccent;axisText:root.dimText;gridLine:root.gridLine;tipBackground:Commons.Color.tooltip.background;tipBorder:Commons.Color.tooltip.border;tipText:Commons.Color.tooltip.text} }
 
     component Label: Text { color:root.bodyText;font.pixelSize:12;textFormat:Text.PlainText }
     component Heading: Text { color:root.panelText;font.pixelSize:15;font.bold:true;textFormat:Text.PlainText }
-    component Action: Rectangle {
-        id:act
-        property string text:''
-        property bool selected:false
-        property bool enabled:true
-        property color accent:root.themeAccent
-        signal clicked()
-        implicitWidth:caption.implicitWidth+26;implicitHeight:34
-        radius:9;color:act.selected?Qt.alpha(accent,0.18):area.containsMouse&&act.enabled?root.surfaceHot:root.surface
-        border.color:act.selected?accent:area.containsMouse&&act.enabled?root.hairlineHot:root.hairline
-        opacity:act.enabled?1:0.45
-        Behavior on color {ColorAnimation{duration:120}}
-        Text{id:caption;anchors.centerIn:parent;text:act.text;color:act.selected?root.panelText:root.captionText;font.pixelSize:12;font.bold:act.selected;textFormat:Text.PlainText}
-        MouseArea{id:area;anchors.fill:parent;hoverEnabled:true;cursorShape:act.enabled?Qt.PointingHandCursor:Qt.ArrowCursor;onClicked:if(act.enabled)act.clicked()}
-    }
+    component Action: PulseButton {}
     component Stat: Rectangle {
         id:stat
         property string label:''
@@ -409,12 +398,12 @@ Item {
         property string copyWhat:''
         property int elideMode: Text.ElideRight
         readonly property bool copyable: copyText !== ''
-        radius:12
+        radius:9
         color:stat.copyable&&statArea.containsMouse?root.surfaceHot:root.surface
         border.color:stat.copyable&&statArea.containsMouse?Qt.alpha(root.themeAccent,0.6):root.hairline
         Behavior on color {ColorAnimation{duration:110}}
-        Column {anchors.fill:parent;anchors.margins:12;spacing:5
-            Label{text:stat.label;font.pixelSize:10;font.letterSpacing:1}
+        Column {anchors.verticalCenter:parent.verticalCenter;x:12;width:parent.width-24;spacing:3
+            Label{text:stat.label;font.pixelSize:10;font.letterSpacing:0.6;width:parent.width;elide:Text.ElideRight}
             // Long addresses shrink to fit rather than losing their last octets.
             Heading{text:stat.value;font.pixelSize:20;width:parent.width;elide:stat.elideMode
                 fontSizeMode:Text.HorizontalFit;minimumPixelSize:10}
@@ -470,13 +459,13 @@ Item {
     // open this domain, kept while you stay on it (including through the
     // panel's close fade), and dropped when you leave.
     Repeater {
-        model: (host.active === root.prefix && (host.opened || root.dashboard)) ? 1 : 0
+        model: (!host.chooseMode && host.active === root.prefix && (host.opened || root.dashboard)) ? 1 : 0
         onItemAdded: function (index, item) { root.dashboard = item }
         onItemRemoved: function (index, item) { if (root.dashboard === item) root.dashboard = null }
         Column {
             id: mainColumn
             width: root.width
-            spacing: 14
+            spacing: 10
         Row {
             spacing: 8
             Repeater {
@@ -485,53 +474,59 @@ Item {
                     required property int index
                     required property string modelData
                     text: modelData
+                    flat: true
                     selected: root.tab === index
                     onClicked: root.tab = index
                 }
             }
         }
                 Column {
-                    width:parent.width;spacing:14;visible:root.tab===0
+                    width:parent.width;spacing:10;visible:root.tab===0
                     height:visible?implicitHeight:0
-                    Rectangle {
-                        width:parent.width;height:170;radius:16;border.color:Qt.alpha(root.tint,0.45)
-                        gradient:Gradient {GradientStop{position:0;color:Qt.alpha(root.tint,0.13)}GradientStop{position:1;color:root.surface}}
-                        NetChip {x:12;y:5;width:160;height:160;body:root.surfaceRaised;kind:root.chipKind;level:root.health/100;activity:root.activity;tint:root.tint;stops:root.rampStops;animate:root.opened&&root.tab===0&&!root.stale&&root.setting('animated',true)}
-                        Column {x:188;y:18;spacing:5;width:parent.width-330
-                            Label{text:'DOWNLOAD  ·  UPLOAD';font.pixelSize:11;font.letterSpacing:2}
-                            Row {spacing:14
-                                Text {text:root.stale||!root.net.online?'—':Model.rate((root.net.rates||{}).rx);color:root.panelText;font.pixelSize:42;font.weight:Font.Light}
-                                Text {text:root.stale||!root.net.online?'':'↑ '+Model.rate((root.net.rates||{}).tx);color:root.themeAccent;font.pixelSize:20;font.weight:Font.Light;anchors.bottom:parent.bottom;anchors.bottomMargin:8;textFormat:Text.PlainText}
+                    Row {
+                        width: parent.width
+                        spacing: 10
+                        Rectangle {
+                            id: summary
+                            width: Math.round(parent.width * 0.52)
+                            height: 158; radius: 12; color: root.host.card
+                            NetChip {x:10;y:23;width:112;height:112;body:root.surfaceRaised;kind:root.chipKind;level:root.health/100;activity:root.activity;tint:root.tint;stops:root.rampStops;animate:root.opened&&root.tab===0&&!root.stale&&root.setting('animated',true)}
+                            Column {x:134;anchors.verticalCenter:parent.verticalCenter;spacing:5;width:parent.width-270
+                                Label{width:parent.width;elide:Text.ElideRight;text:'DOWNLOAD  ·  UPLOAD';font.pixelSize:11;font.letterSpacing:1}
+                                Row {spacing:10;width:parent.width
+                                    Text {width:parent.width*0.59;fontSizeMode:Text.HorizontalFit;minimumPixelSize:14;text:root.stale||!root.net.online?'—':Model.rate((root.net.rates||{}).rx);color:root.panelText;font.pixelSize:32;font.weight:Font.Medium}
+                                    Text {width:parent.width*0.41-10;fontSizeMode:Text.HorizontalFit;minimumPixelSize:10;text:root.stale||!root.net.online?'':'↑ '+Model.rate((root.net.rates||{}).tx);color:root.themeAccent;font.pixelSize:20;font.weight:Font.Medium;anchors.bottom:parent.bottom;anchors.bottomMargin:8;textFormat:Text.PlainText}
+                                }
+                                Label{text:root.stale?'Waiting for the net-pulse service.':!root.net.online?'No default route. Nothing is carrying traffic to the internet.':(Model.isWifi(root.net)?root.wifi.ssid+'  ·  '+(root.wifi.band||'')+(root.wifi.channel?' channel '+root.wifi.channel:''):(root.iface.connection||Model.kindName(root.iface.kind)))+'  ·  '+root.iface.name+'  ·  '+((root.iface.addrs4||[])[0]||(root.iface.addrs6||[])[0]||'no address').split('/')[0];color:root.panelText;width:parent.width;elide:Text.ElideRight}
+                                Label{width:parent.width;elide:Text.ElideRight;text:root.net.online?'Gateway '+(root.iface.gateway||'—')+' · '+Model.ms(root.ping.gateway)+'    Internet '+(root.ping.probe||'1.1.1.1')+' · '+Model.ms(root.ping.internet)+(Model.num(root.ping.loss)>0?'  ·  '+Model.whole(root.ping.loss)+' loss':'')+'    ·  click any address to copy it':'Pings pause until a route appears.';font.pixelSize:10}
                             }
-                            Label{text:root.stale?'Waiting for the net-pulse service.':!root.net.online?'No default route. Nothing is carrying traffic to the internet.':(Model.isWifi(root.net)?root.wifi.ssid+'  ·  '+(root.wifi.band||'')+(root.wifi.channel?' channel '+root.wifi.channel:''):(root.iface.connection||Model.kindName(root.iface.kind)))+'  ·  '+root.iface.name+'  ·  '+((root.iface.addrs4||[])[0]||(root.iface.addrs6||[])[0]||'no address').split('/')[0];color:root.panelText;width:parent.width;elide:Text.ElideRight}
-                            Label{text:root.net.online?'Gateway '+(root.iface.gateway||'—')+' · '+Model.ms(root.ping.gateway)+'    Internet '+(root.ping.probe||'1.1.1.1')+' · '+Model.ms(root.ping.internet)+(Model.num(root.ping.loss)>0?'  ·  '+Model.whole(root.ping.loss)+' loss':'')+'    ·  click any address to copy it':'Pings pause until a route appears.';font.pixelSize:10}
-                        }
-                        Column {anchors.right:parent.right;anchors.rightMargin:20;anchors.top:parent.top;anchors.topMargin:22;spacing:10
-                            Text {anchors.right:parent.right;horizontalAlignment:Text.AlignRight;color:Qt.alpha(root.panelText,0.5);font.pixelSize:15;textFormat:Text.PlainText
-                                text:root.stale||!root.net.online?'':Model.isWifi(root.net)?Model.whole(root.wifi.quality)+'\nsignal':Model.mbit(root.iface.speed)+'\nlink'}
-                            Action {
-                                anchors.right:parent.right
-                                visible: !root.stale && !!root.net.online && (root.net.connectivity === 'portal' || root.net.connectivity === 'limited')
-                                text: 'Open portal →'
-                                implicitHeight: 28
-                                accent: root.themeUrgent
-                                selected: true
-                                onClicked: { root.runAction('portal', [], 'Opening captive portal…'); root.close() }
+                            Column {anchors.right:parent.right;anchors.rightMargin:20;anchors.top:parent.top;anchors.topMargin:22;spacing:10
+                                Text {anchors.right:parent.right;horizontalAlignment:Text.AlignRight;color:Qt.alpha(root.panelText,0.5);font.pixelSize:15;textFormat:Text.PlainText
+                                    text:root.stale||!root.net.online?'':Model.isWifi(root.net)?Model.whole(root.wifi.quality)+'\nsignal':Model.mbit(root.iface.speed)+'\nlink'}
+                                Action {
+                                    anchors.right:parent.right
+                                    visible: !root.stale && !!root.net.online && (root.net.connectivity === 'portal' || root.net.connectivity === 'limited')
+                                    text: 'Open portal →'
+                                    implicitHeight: 28
+                                    accent: root.themeUrgent
+                                    selected: true
+                                    onClicked: { root.runAction('portal', [], 'Opening captive portal…'); root.close() }
+                                }
                             }
                         }
-                    }
-                    Row {width:parent.width;spacing:10
-                        Stat{width:(parent.width-30)/4;height:96;label:'LATENCY';value:Model.ms(root.ping.internet);hint:'Gateway '+Model.ms(root.ping.gateway)+' · loss '+Model.whole(root.ping.loss)}
-                        Stat{width:(parent.width-30)/4;height:96;label:Model.isWifi(root.net)?'SIGNAL':'LINK';value:Model.isWifi(root.net)?Model.dbm(root.wifi.signal):Model.mbit(root.iface.speed);hint:Model.isWifi(root.net)?Model.whole(root.wifi.quality)+' quality · '+(root.wifi.generation||''):(root.iface.duplex?root.iface.duplex+' duplex · ':'')+'MTU '+(root.iface.mtu||'—')}
-                        Stat{width:(parent.width-30)/4;height:96;label:'THIS ADDRESS';value:Model.bare((root.iface.addrs4||[])[0]||(root.iface.addrs6||[])[0]||'—')
-                            hint:'↓ '+Model.size((root.net.totals||{}).rx)+' ↑ '+Model.size((root.net.totals||{}).tx)+' on '+(root.iface.name||'—')
-                            copyText:Model.bare((root.iface.addrs4||[])[0]||(root.iface.addrs6||[])[0]);copyWhat:'this address'}
-                        Stat{width:(parent.width-30)/4;height:96;label:'CONNECTIVITY';value:root.net.online?String(root.net.connectivity||'unknown').replace(/^./,function(c){return c.toUpperCase()}):'Offline';hint:'DNS via '+((root.net.dns||{}).provider||'—')+' · '+String(root.net.nmState||'')}
+                        Grid {width: parent.width - summary.width - 10; columns: 2; spacing: 10
+                            Stat{width:(parent.width-10)/2;height:74;label:'LATENCY';value:Model.ms(root.ping.internet);hint:'Gateway '+Model.ms(root.ping.gateway)+' · loss '+Model.whole(root.ping.loss)}
+                            Stat{width:(parent.width-10)/2;height:74;label:Model.isWifi(root.net)?'SIGNAL':'LINK';value:Model.isWifi(root.net)?Model.dbm(root.wifi.signal):Model.mbit(root.iface.speed);hint:Model.isWifi(root.net)?Model.whole(root.wifi.quality)+' quality · '+(root.wifi.generation||''):(root.iface.duplex?root.iface.duplex+' duplex · ':'')+'MTU '+(root.iface.mtu||'—')}
+                            Stat{width:(parent.width-10)/2;height:74;label:'THIS ADDRESS';value:Model.bare((root.iface.addrs4||[])[0]||(root.iface.addrs6||[])[0]||'—')
+                                hint:'↓ '+Model.size((root.net.totals||{}).rx)+' ↑ '+Model.size((root.net.totals||{}).tx)+' on '+(root.iface.name||'—')
+                                copyText:Model.bare((root.iface.addrs4||[])[0]||(root.iface.addrs6||[])[0]);copyWhat:'this address'}
+                            Stat{width:(parent.width-10)/2;height:74;label:'CONNECTIVITY';value:root.net.online?String(root.net.connectivity||'unknown').replace(/^./,function(c){return c.toUpperCase()}):'Offline';hint:'DNS via '+((root.net.dns||{}).provider||'—')+' · '+String(root.net.nmState||'')}
+                        }
                     }
                     Rectangle {width:parent.width;height:242;radius:14;color:root.surface;border.color:root.hairline
                         Column {anchors.fill:parent;anchors.margins:14;spacing:9
                             Item {width:parent.width;height:30
-                                Heading{anchors.left:parent.left;anchors.verticalCenter:parent.verticalCenter;text:'CONTINUOUS HISTORY';font.pixelSize:12}
+                                Heading{anchors.left:parent.left;anchors.verticalCenter:parent.verticalCenter;text:'History';font.pixelSize:12}
                                 Row{anchors.right:parent.right;anchors.verticalCenter:parent.verticalCenter;spacing:7
                                     Repeater{model:[{t:'1 hour',s:3600},{t:'24 hours',s:86400},{t:'7 days',s:604800}]
                                         Action{required property var modelData;text:modelData.t;selected:root.range===modelData.s;implicitWidth:68;implicitHeight:28;onClicked:root.range=modelData.s}
@@ -636,10 +631,10 @@ Item {
                                 Row{width:parent.width;spacing:8
                                     TextField{id:pwField;width:parent.width-190;password:true;placeholderText:'Passphrase';font.family:Style.font.family;font.pixelSize:12;text:wrow.prompting?root.passwordText:'';onTextChanged:if(wrow.prompting&&text!==root.passwordText)root.passwordText=text
                                         onAccepted:if(root.passwordText.length>=8)root.wifiConnectPsk(wrow.modelData.ssid,root.passwordText)
-                                        Keys.onEscapePressed:root.passwordSsid=''
+                                        Keys.onEscapePressed:root.cancelPassword()
                                         onVisibleChanged:if(visible)Qt.callLater(forceActiveFocus)}
                                     Action{text:'Connect';implicitHeight:30;implicitWidth:86;enabled:root.passwordText.length>=8;onClicked:root.wifiConnectPsk(wrow.modelData.ssid,root.passwordText)}
-                                    Action{text:'Cancel';implicitHeight:30;implicitWidth:80;onClicked:{root.passwordSsid='';root.passwordText=''}}
+                                    Action{text:'Cancel';implicitHeight:30;implicitWidth:80;onClicked:root.cancelPassword()}
                                 }
                             }
                         }
@@ -661,55 +656,68 @@ Item {
                     Rectangle{visible:!(root.net.interfaces||[]).some(function(i){return i.kind==='ethernet'});width:parent.width;height:visible?44:0;radius:10;color:root.surface;border.color:root.hairline
                         Label{anchors.centerIn:parent;text:'No wired Ethernet adapter is present. A USB or dock adapter appears here the moment the kernel sees it.';font.pixelSize:11}
                     }
-                    Flow{width:parent.width;spacing:12 // interfaces: two columns of cards
-                    Repeater{
-                        model:root.net.interfaces||[]
-                        Rectangle{
-                            id:card
-                            required property var modelData
-                            readonly property var s:modelData.settings||{}
-                            readonly property var profiles:modelData.profiles||[]
-                            readonly property bool external:String((modelData.nm||{}).state||'').indexOf('externally')>=0
-                            readonly property bool managed:!!(modelData.nm&&modelData.nm.uuid)
-                            // A saved profile is a way back even with nothing active.
-                            readonly property string actionUuid:managed?modelData.nm.uuid:(profiles.length?profiles[0].uuid:'')
-                            readonly property string actionName:managed?modelData.nm.connection:(profiles.length?profiles[0].name:'')
-                            readonly property bool connected:modelData.nm&&String(modelData.nm.state||'').indexOf('connected')===0
-                            width:(mainColumn.width-12*(root.ifaceColumns-1))/root.ifaceColumns;height:col.implicitHeight+28;radius:14;color:modelData.active?root.surfaceRaised:root.surface;border.color:modelData.active?Qt.alpha(root.themeAccent,0.5):root.hairline
-                            Column{id:col;anchors.fill:parent;anchors.margins:14;spacing:10
-                                Row{width:parent.width
-                                    Column{width:parent.width-250;spacing:3
-                                        Heading{text:card.modelData.name+'  ·  '+Model.kindName(card.modelData.kind)+(card.modelData.active?'  ·  default route':'');font.pixelSize:14;color:card.modelData.active?root.panelText:root.captionText}
-                                        Label{text:(card.modelData.nm&&card.modelData.nm.connection?'“'+card.modelData.nm.connection+'”  ·  ':'')+String(card.modelData.operstate||'').toUpperCase()+(card.modelData.carrier?'  ·  carrier':'  ·  no carrier')+(card.modelData.driver?'  ·  '+card.modelData.driver:'')+'  ·  '+(card.modelData.mac||'').toUpperCase();font.pixelSize:10;width:parent.width;elide:Text.ElideRight}
+                    Flickable {
+                        width: parent.width
+                        height: Math.min(568, interfaceList.implicitHeight)
+                        contentWidth: width
+                        contentHeight: interfaceList.implicitHeight
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        interactive: contentHeight > height
+                        Controls.ScrollBar.vertical: Controls.ScrollBar { policy: Controls.ScrollBar.AsNeeded }
+                        Flow {
+                            id: interfaceList
+                            width: parent.width - 10
+                            spacing: 12
+                            Repeater{
+                                model:root.net.interfaces||[]
+                                Rectangle{
+                                    id:card
+                                    required property var modelData
+                                    readonly property var s:modelData.settings||{}
+                                    readonly property var profiles:modelData.profiles||[]
+                                    readonly property bool external:String((modelData.nm||{}).state||'').indexOf('externally')>=0
+                                    readonly property bool managed:!!(modelData.nm&&modelData.nm.uuid)
+                                    // A saved profile is a way back even with nothing active.
+                                    readonly property string actionUuid:managed?modelData.nm.uuid:(profiles.length?profiles[0].uuid:'')
+                                    readonly property string actionName:managed?modelData.nm.connection:(profiles.length?profiles[0].name:'')
+                                    readonly property bool connected:modelData.nm&&String(modelData.nm.state||'').indexOf('connected')===0
+                                    width:Math.floor((interfaceList.width-12*(root.ifaceColumns-1))/root.ifaceColumns);height:col.implicitHeight+28;radius:14;color:modelData.active?root.surfaceRaised:root.surface;border.color:modelData.active?Qt.alpha(root.themeAccent,0.5):root.hairline
+                                    Column{id:col;anchors.fill:parent;anchors.margins:14;spacing:10
+                                        Row{width:parent.width
+                                            Column{width:parent.width-250;spacing:3
+                                                Heading{width:parent.width;elide:Text.ElideRight;text:card.modelData.name+'  ·  '+Model.kindName(card.modelData.kind)+(card.modelData.active?'  ·  default route':'');font.pixelSize:14;color:card.modelData.active?root.panelText:root.captionText}
+                                                Label{text:(card.modelData.nm&&card.modelData.nm.connection?'“'+card.modelData.nm.connection+'”  ·  ':'')+String(card.modelData.operstate||'').toUpperCase()+(card.modelData.carrier?'  ·  carrier':'  ·  no carrier')+(card.modelData.driver?'  ·  '+card.modelData.driver:'')+'  ·  '+(card.modelData.mac||'').toUpperCase();font.pixelSize:10;width:parent.width;elide:Text.ElideRight}
+                                            }
+                                            Label{text:'↓ '+Model.rate(card.modelData.rates.rx)+'   ↑ '+Model.rate(card.modelData.rates.tx);width:250;horizontalAlignment:Text.AlignRight;color:root.panelText}
+                                        }
+                                        Grid{id:ifaceGrid;width:parent.width;columns:2;spacing:8
+                                            Stat{width:(parent.width-8)/2;height:66;label:'IPv4';value:((card.modelData.addrs4||[])[0]||'—')
+                                                hint:(card.modelData.addrs6||[]).length?(card.modelData.addrs6.length+' IPv6 · '+Model.bare(card.modelData.addrs6[0])):'no global IPv6'
+                                                copyText:Model.bare((card.modelData.addrs4||[])[0]);copyWhat:card.modelData.name+' IPv4'}
+                                            Stat{width:(parent.width-8)/2;height:66;label:card.modelData.kind==='ethernet'?'LINK':'MTU · LINK';value:card.modelData.kind==='ethernet'?Model.mbit(card.modelData.speed):'MTU '+card.modelData.mtu;hint:card.modelData.kind==='ethernet'?(card.modelData.duplex?card.modelData.duplex+' duplex · ':'')+'MTU '+card.modelData.mtu:card.modelData.kind==='wifi'&&card.modelData.active?'↑ '+Model.mbit(root.wifi.txBitrate)+' radio':(card.modelData.nm&&card.modelData.nm.type)||card.modelData.kind}
+                                            Stat{width:(parent.width-8)/2;height:66;label:(card.modelData.addrs6||[]).length?'IPv6':'TOTALS'
+                                                value:(card.modelData.addrs6||[]).length?Model.bare(card.modelData.addrs6[0]):'↓ '+Model.size(card.modelData.stats.rx)
+                                                hint:(card.modelData.addrs6||[]).length?'↓ '+Model.size(card.modelData.stats.rx)+' ↑ '+Model.size(card.modelData.stats.tx):'↑ '+Model.size(card.modelData.stats.tx)+' · '+Model.count(card.modelData.stats.rxPackets+card.modelData.stats.txPackets)+' packets'
+                                                copyText:(card.modelData.addrs6||[]).length?Model.bare(card.modelData.addrs6[0]):'';copyWhat:card.modelData.name+' IPv6'
+                                                elideMode:(card.modelData.addrs6||[]).length?Text.ElideMiddle:Text.ElideRight}
+                                            Stat{width:(parent.width-8)/2;height:66;label:'ERRORS · DROPS';value:Model.count(card.modelData.stats.rxErrors+card.modelData.stats.txErrors)+'  ·  '+Model.count(card.modelData.stats.rxDropped+card.modelData.stats.txDropped);hint:'rx '+Model.count(card.modelData.stats.rxErrors)+'/'+Model.count(card.modelData.stats.rxDropped)+' · tx '+Model.count(card.modelData.stats.txErrors)+'/'+Model.count(card.modelData.stats.txDropped)}
+                                        }
+                                        Label{visible:card.managed;width:parent.width;elide:Text.ElideRight;font.pixelSize:10;color:root.bodyText
+                                            text:'IPv4 '+(card.s.method4||'—')+(card.s.addresses4?' '+card.s.addresses4:'')+(card.s.gateway4?' via '+card.s.gateway4:'')+'  ·  IPv6 '+(card.s.method6||'—')+'  ·  DNS '+(card.s.dns4?card.s.dns4+(card.s.ignoreAutoDns?' (DHCP DNS ignored)':''):'from DHCP')+'  ·  autoconnect '+(card.s.autoconnect?'on':'off')+(card.s.metered&&card.s.metered!=='unknown'?'  ·  metered '+card.s.metered:'')+(card.s.wakeOnLan&&card.s.wakeOnLan!=='default'?'  ·  wake-on-LAN '+card.s.wakeOnLan:'')}
+                                        Flow{width:parent.width;spacing:8
+                                            Action{implicitWidth:146;visible:card.actionUuid!==''&&!card.external;text:card.connected?'Disconnect':'Connect'+(card.managed?'':' “'+card.actionName+'”');implicitHeight:28;enabled:!actionProc.running&&(card.modelData.kind!=='wifi'||!card.connected);onClicked:root.runAction('connection',[card.connected?'down':'up',card.actionUuid],(card.connected?'Deactivating ':'Activating ')+card.actionName+'…')}
+                                            Action{visible:card.actionUuid!=='';text:'Autoconnect '+(card.s.autoconnect?'on':'off');selected:!!card.s.autoconnect;implicitHeight:28;enabled:!actionProc.running&&card.managed;onClicked:root.runAction('autoconnect',[card.actionUuid,card.s.autoconnect?'no':'yes'],'Updating autoconnect…')}
+                                            Action{visible:card.actionUuid!=='';text:'Edit connection…';implicitHeight:28;onClicked:root.editConnection(card.actionUuid)}
+                                            Label{visible:card.actionUuid==='';text:card.external?'Managed outside NetworkManager ('+card.modelData.nm.state+')':card.profiles.length===0&&card.modelData.kind!=='virtual'?'No saved profile for this device':'Not managed by NetworkManager';font.pixelSize:10;height:28;verticalAlignment:Text.AlignVCenter}
+                                            Label{visible:!card.managed&&card.actionUuid!=='';text:'saved profile · not active';font.pixelSize:10;height:28;verticalAlignment:Text.AlignVCenter}
+                                            Label{visible:card.managed&&card.modelData.kind==='wifi'&&card.connected;text:'Wi-Fi disconnects live on the Wi-Fi tab';font.pixelSize:10;height:28;verticalAlignment:Text.AlignVCenter}
+                                        }
                                     }
-                                    Label{text:'↓ '+Model.rate(card.modelData.rates.rx)+'   ↑ '+Model.rate(card.modelData.rates.tx);width:250;horizontalAlignment:Text.AlignRight;color:root.panelText}
-                                }
-                                Grid{id:ifaceGrid;width:parent.width;columns:2;spacing:8
-                                    Stat{width:(parent.width-8)/2;height:66;label:'IPv4';value:((card.modelData.addrs4||[])[0]||'—')
-                                        hint:(card.modelData.addrs6||[]).length?(card.modelData.addrs6.length+' IPv6 · '+Model.bare(card.modelData.addrs6[0])):'no global IPv6'
-                                        copyText:Model.bare((card.modelData.addrs4||[])[0]);copyWhat:card.modelData.name+' IPv4'}
-                                    Stat{width:(parent.width-8)/2;height:66;label:card.modelData.kind==='ethernet'?'LINK':'MTU · LINK';value:card.modelData.kind==='ethernet'?Model.mbit(card.modelData.speed):'MTU '+card.modelData.mtu;hint:card.modelData.kind==='ethernet'?(card.modelData.duplex?card.modelData.duplex+' duplex · ':'')+'MTU '+card.modelData.mtu:card.modelData.kind==='wifi'&&card.modelData.active?'↑ '+Model.mbit(root.wifi.txBitrate)+' radio':(card.modelData.nm&&card.modelData.nm.type)||card.modelData.kind}
-                                    Stat{width:(parent.width-8)/2;height:66;label:(card.modelData.addrs6||[]).length?'IPv6':'TOTALS'
-                                        value:(card.modelData.addrs6||[]).length?Model.bare(card.modelData.addrs6[0]):'↓ '+Model.size(card.modelData.stats.rx)
-                                        hint:(card.modelData.addrs6||[]).length?'↓ '+Model.size(card.modelData.stats.rx)+' ↑ '+Model.size(card.modelData.stats.tx):'↑ '+Model.size(card.modelData.stats.tx)+' · '+Model.count(card.modelData.stats.rxPackets+card.modelData.stats.txPackets)+' packets'
-                                        copyText:(card.modelData.addrs6||[]).length?Model.bare(card.modelData.addrs6[0]):'';copyWhat:card.modelData.name+' IPv6'
-                                        elideMode:(card.modelData.addrs6||[]).length?Text.ElideMiddle:Text.ElideRight}
-                                    Stat{width:(parent.width-8)/2;height:66;label:'ERRORS · DROPS';value:Model.count(card.modelData.stats.rxErrors+card.modelData.stats.txErrors)+'  ·  '+Model.count(card.modelData.stats.rxDropped+card.modelData.stats.txDropped);hint:'rx '+card.modelData.stats.rxErrors+'/'+card.modelData.stats.rxDropped+' · tx '+card.modelData.stats.txErrors+'/'+card.modelData.stats.txDropped}
-                                }
-                                Label{visible:card.managed;width:parent.width;elide:Text.ElideRight;font.pixelSize:10;color:root.bodyText
-                                    text:'IPv4 '+(card.s.method4||'—')+(card.s.addresses4?' '+card.s.addresses4:'')+(card.s.gateway4?' via '+card.s.gateway4:'')+'  ·  IPv6 '+(card.s.method6||'—')+'  ·  DNS '+(card.s.dns4?card.s.dns4+(card.s.ignoreAutoDns?' (DHCP DNS ignored)':''):'from DHCP')+'  ·  autoconnect '+(card.s.autoconnect?'on':'off')+(card.s.metered&&card.s.metered!=='unknown'?'  ·  metered '+card.s.metered:'')+(card.s.wakeOnLan&&card.s.wakeOnLan!=='default'?'  ·  wake-on-LAN '+card.s.wakeOnLan:'')}
-                                Flow{width:parent.width;spacing:8
-                                    Action{visible:card.actionUuid!==''&&!card.external;text:card.connected?'Disconnect':'Connect'+(card.managed?'':' “'+card.actionName+'”');implicitHeight:28;enabled:!actionProc.running&&(card.modelData.kind!=='wifi'||!card.connected);onClicked:root.runAction('connection',[card.connected?'down':'up',card.actionUuid],(card.connected?'Deactivating ':'Activating ')+card.actionName+'…')}
-                                    Action{visible:card.actionUuid!=='';text:'Autoconnect '+(card.s.autoconnect?'on':'off');selected:!!card.s.autoconnect;implicitHeight:28;enabled:!actionProc.running&&card.managed;onClicked:root.runAction('autoconnect',[card.actionUuid,card.s.autoconnect?'no':'yes'],'Updating autoconnect…')}
-                                    Action{visible:card.actionUuid!=='';text:'Edit connection…';implicitHeight:28;onClicked:root.editConnection(card.actionUuid)}
-                                    Label{visible:card.actionUuid==='';text:card.external?'Managed outside NetworkManager ('+card.modelData.nm.state+')':card.profiles.length===0&&card.modelData.kind!=='virtual'?'No saved profile for this device':'Not managed by NetworkManager';font.pixelSize:10;height:28;verticalAlignment:Text.AlignVCenter}
-                                    Label{visible:!card.managed&&card.actionUuid!=='';text:'saved profile · not active';font.pixelSize:10;height:28;verticalAlignment:Text.AlignVCenter}
-                                    Label{visible:card.managed&&card.modelData.kind==='wifi'&&card.connected;text:'Wi-Fi disconnects live on the Wi-Fi tab';font.pixelSize:10;height:28;verticalAlignment:Text.AlignVCenter}
                                 }
                             }
                         }
                     }
-                    } // end of the two-column interfaces Flow
                     Label{width:parent.width;wrapMode:Text.WordWrap;text:'Click any address to copy it. Edit connection… opens nmtui for the full IPv4/IPv6, DNS, MTU and wake-on-LAN settings in a floating terminal. Connect and disconnect act on the saved NetworkManager profile as your user; nothing here changes system files.';font.pixelSize:10}
                 }
                 Column {

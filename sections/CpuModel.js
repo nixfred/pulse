@@ -132,10 +132,15 @@ function rampStops(raw) {
 
 // The temperature trace rides alongside the busy trace, so it only takes the
 // theme's orange when that stays clear of the ramp's hot end.
-function heatColor(raw, stops) {
+function heatColor(raw, stops, busy, fallback) {
     var hex = parsePalette(raw).orange, orange = hexToRgb(hex)
-    if (!orange) return DEFAULT_HEAT
-    if (separation(orange, (stops || DEFAULT_STOPS)[0]) < RAMP_SEPARATION_MIN) return DEFAULT_HEAT
+    if (!orange || separation(orange, (stops || DEFAULT_STOPS)[0]) < RAMP_SEPARATION_MIN)
+        hex = DEFAULT_HEAT
+    // The busy trace travels through orange as load rises. Check the
+    // actual interpolated color as well as the red end of the ramp.
+    var current = hexToRgb(busy)
+    if (current && fallback && separation(hexToRgb(hex), current) < RAMP_SEPARATION_MIN)
+        return fallback
     // Hex, not rgb(): QML's color type parses #RRGGBB and SVG names, and
     // silently yields black for a CSS functional notation.
     return hex
@@ -161,10 +166,10 @@ function rate(v) {
 }
 function readout(m, mode) {
     if (!m || !m.warm) return '—'
-    if (mode === 1) return Number(m.idlePct).toFixed(1)+'%'
     if (mode === 2) return temp(m.temp)
     if (mode === 3) return ghz(m.freq ? m.freq.avg : null)
-    return Number(m.busyPct).toFixed(1)+'%'
+    var value = mode === 1 ? m.idlePct : m.busyPct
+    return typeof value === 'number' && isFinite(value) ? pct(value) : '—'
 }
 function modeName(mode) { return ['% busy', '% idle', 'Temperature', 'Clock speed'][mode] || '% busy' }
 function modeTag(mode) { return ['BUSY', 'IDLE', 'PACKAGE', 'CLOCK'][mode] || 'BUSY' }

@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls as Controls
 import Quickshell
 import Quickshell.Io
 import qs.Commons
@@ -39,8 +40,8 @@ Item {
     // the headline directly above it already follows. The chip still dims, and
     // the word OFFLINE is what carries the state.
     readonly property color barCaptionInk: (root.barTransparent && root.stale) ? root.barInk : root.tint
-    readonly property bool cardLive: host.opened && host.active === 'overview' && !root.stale && root.setting('animated', true)
-    readonly property bool opened: host.opened && host.active === root.prefix
+    readonly property bool cardLive: host.opened && !host.chooseMode && host.active === 'overview' && !root.stale && root.setting('animated', true)
+    readonly property bool opened: host.opened && !host.chooseMode && host.active === root.prefix
     readonly property var tabs: ['Overview','CPU hogs','Processor lab','About']
     readonly property int lastTab: root.tabs.length-1
     function setting(key, fallback) { return host.setting(root.prefix+'.'+key, fallback) }
@@ -55,32 +56,32 @@ Item {
     readonly property string helper: decodeURIComponent(String(Qt.resolvedUrl('../collectors/cpu_pulse.py')).replace(/^file:\/\//,''))
     property var cpu: ({})
     property string version: ''
-    property string palette: ''
+    property string paletteText: ''
     // Every colour in the dashboard resolves from the active Omarchy theme.
     // `ink` is the popup text role; the chrome is that colour at varying
     // strength, which keeps one decision driving the whole surface. Buttons
     // use the shell's own control-state fills, so a theme that tunes those
     // tunes this panel with them.
     readonly property color ink: Commons.Color.popups.text
-    readonly property color inkDim: Util.alpha(ink, 0.66)
-    readonly property color card: Util.alpha(ink, 0.05)
-    readonly property color cardEdge: Util.alpha(ink, 0.15)
+    readonly property color inkDim: host.inkDim
+    readonly property color card: host.card
+    readonly property color cardEdge: host.rule
     readonly property color rule: Util.alpha(ink, 0.14)
     // The load ramp is data, not decoration, so it only adopts the theme's
     // red/yellow/green when those three stay far enough apart to still read as
     // a scale. Model.rampStops falls back to the built-in ramp otherwise.
-    readonly property var rampStops: Model.rampStops(palette)
-    readonly property color heat: Model.heatColor(palette, rampStops)
+    readonly property var rampStops: Model.rampStops(paletteText)
+    readonly property color heat: Model.heatColor(paletteText, rampStops, tint, Commons.Color.accent)
     property var histories: ({})
     property int tab: 0
     property int page: 0
     property int range: 3600
-    property bool chooseMode: false
+    readonly property bool chooseMode: host.chooseMode
     property string actionStatus: ''
     onActionStatusChanged: if (actionStatus !== '') actionStatusExpiry.restart()
     Timer { id: actionStatusExpiry; interval: 8000; onTriggered: root.actionStatus = '' }
     property real now: Date.now()/1000
-    readonly property bool stale: !cpu.ts || now-cpu.ts > 15
+    readonly property bool stale: Constraints.staleSample(cpu.ts, now, 15)
     readonly property int mode: Model.clamp(setting('displayMode',0),0,3)
     readonly property color tint: stale ? Commons.Color.muted : Model.ramp(cpu.idlePct, rampStops)
     readonly property real pressure: cpu.psi && cpu.psi.some ? cpu.psi.some.avg10 : 0
@@ -110,7 +111,7 @@ Item {
         actionProc.running=true
     }
     function status() {
-        return JSON.stringify({opened:opened,version:version,mode:mode,readout:Model.readout(cpu,mode),tint:String(tint),stale:stale,samples:chart.count || 0,tab:tab,chooseMode:chooseMode,busy:cpu.busyPct,temp:cpu.temp,threads:cpu.threads,hogs:rows.length,profile:cpu.profile,action:actionStatus})
+        return JSON.stringify({opened:opened,version:version,mode:mode,readout:root.headline,tint:String(tint),stale:stale,samples:chart.count || 0,tab:tab,chooseMode:chooseMode,busy:cpu.busyPct,temp:cpu.temp,threads:cpu.threads,hogs:rows.length,profile:cpu.profile,action:actionStatus})
     }
     onOpenedChanged: if(opened) { snapshotFile.reload(); historyFile.reload() }
     FileView {
@@ -134,8 +135,8 @@ Item {
     FileView {
         id:paletteFile; path:Quickshell.env('HOME')+'/.local/state/omarchy/current/theme/colors.toml'; watchChanges:true; printErrors:false
         onFileChanged:reload()
-        onLoaded:root.palette=text()
-        onLoadFailed:root.palette=''
+        onLoaded:root.paletteText=text()
+        onLoadFailed:root.paletteText=''
     }
     readonly property string themeSignature: String(Commons.Color.background)+String(Commons.Color.foreground)+String(Commons.Color.accent)+String(Commons.Color.urgent)
     onThemeSignatureChanged: paletteFile.reload()
@@ -162,7 +163,7 @@ Item {
     function modeReading(index) { return Model.readout(root.cpu,index) }
     function modeLabel(index) { return (index+1)+'.  '+Model.modeName(index)+'   ·   '+Model.readout(root.cpu,index) }
     // What is holding this domain back, ranked worst first. The severity
-    // scale is shared across all four domains, so the bar icon and the
+    // scale is shared across all five domains, so the bar icon and the
     // Constraints page agree on which one is actually the bottleneck.
     readonly property var constraints: Constraints.cpu(root.cpu, root.stale)
     // The worst row that is actually a constraint, skipping the rows that only
@@ -171,10 +172,6 @@ Item {
     readonly property real concern: root.topConstraint ? root.topConstraint.severity : 0
     readonly property string constraintLabel: root.topConstraint ? root.topConstraint.label : 'No constraint'
     readonly property string constraintValue: root.topConstraint ? root.topConstraint.value : '—'
-    // Sliced once per data change. Slicing inside a Repeater's model binding
-    // hands it a new array identity on every evaluation, which destroys and
-    // rebuilds every delegate each time.
-    readonly property var topConstraints: root.constraints.slice(0, 3)
     // ---- demand-driven process scanning -------------------------------
     // The per-process walk in this domain's collector is essentially its
     // entire cost — 0.29 s every 9 s on an idle machine, against 0.000 s for
@@ -186,7 +183,6 @@ Item {
     readonly property bool wantsProcesses: root.opened && root.tab === 1
     FileView { id: wantFile; path: root.stateDir + '/want-processes'; printErrors: false }
     function markProcessesWanted() { wantFile.setText(String(Date.now())) }
-    onWantsProcessesChanged: if (root.wantsProcesses) root.markProcessesWanted()
     // Refreshed well inside the collector's 30 s staleness window, so a long
     // look at the table never has it blink out mid-read.
     Timer {
@@ -200,7 +196,7 @@ Item {
     readonly property string tag: Model.modeTag(root.mode)
     property Component barChip: Component { CpuChip {compact:true;busy:root.cpu.busyPct || 0;cores:root.coreLoads;tint:root.barTint;stops:root.rampStops;dieFill:root.barTransparent?'transparent':Commons.Color.background;glint:root.barInk;animate:!root.stale && root.setting('animated',true)} }
     property Component cardChip: Component { CpuChip {width:88;height:88;busy:root.cpu.busyPct || 0;cores:root.coreLoads;tint:root.tint;stops:root.rampStops;dieFill:Commons.Color.popups.background;glint:root.ink;animate:root.cardLive} }
-    property Component cardGraph: Component { CpuHistoryGraph {axesVisible:false;historyData:root.chart;tint:root.tint;heat:root.heat;ink:root.ink;surface:Commons.Color.popups.background} }
+    property Component cardGraph: Component { CpuHistoryGraph {axesVisible:false;historyData:root.histories[String(root.host.overviewRange)] || {points:[]};tint:root.tint;heat:root.heat;ink:root.ink;surface:Commons.Color.popups.background} }
 
     component Label: Text {
         color:root.inkDim;font.pixelSize:12;textFormat:Text.PlainText
@@ -208,28 +204,16 @@ Item {
     component Heading: Text {
         color:root.ink;font.pixelSize:15;font.bold:true;textFormat:Text.PlainText
     }
-    component Action: Rectangle {
-        id:act
-        property string text:''
-        property bool selected:false
-        property color accent:root.tint
-        signal clicked()
-        implicitWidth:caption.implicitWidth+26;implicitHeight:34
-        radius:9;color:act.selected?Qt.alpha(accent,Style.selectedFillAlpha):area.containsMouse?Style.hoverFill:Style.normalFill
-        border.color:act.selected?accent:area.containsMouse?Style.hoverBorderColor:Style.normalBorderColor
-        Behavior on color {ColorAnimation{duration:120}}
-        Text{id:caption;anchors.centerIn:parent;text:act.text;color:act.selected?root.ink:root.inkDim;font.pixelSize:12;font.bold:act.selected;textFormat:Text.PlainText}
-        MouseArea{id:area;anchors.fill:parent;hoverEnabled:true;cursorShape:Qt.PointingHandCursor;onClicked:act.clicked()}
-    }
+    component Action: PulseButton {}
     component Stat: Rectangle {
         property string label:''
         property string value:''
         property string hint:''
-        radius:12;color:root.card;border.color:root.cardEdge
-        Column {anchors.fill:parent;anchors.margins:12;spacing:5
-            Label{text:label;font.pixelSize:10;font.letterSpacing:1}
-            Heading{text:value;font.pixelSize:20}
-            Label{text:hint;font.pixelSize:10}
+        radius:9;color:root.card;border.color:root.cardEdge
+        Column {anchors.verticalCenter:parent.verticalCenter;x:12;width:parent.width-24;spacing:3
+            Label{text:label;font.pixelSize:10;font.letterSpacing:0.6;width:parent.width;elide:Text.ElideRight}
+            Heading{text:value;font.pixelSize:20;width:parent.width;elide:Text.ElideRight}
+            Label{text:hint;font.pixelSize:10;width:parent.width;elide:Text.ElideRight}
         }
     }
 
@@ -240,13 +224,13 @@ Item {
     // open this domain, kept while you stay on it (including through the
     // panel's close fade), and dropped when you leave.
     Repeater {
-        model: (host.active === root.prefix && (host.opened || root.dashboard)) ? 1 : 0
+        model: (!host.chooseMode && host.active === root.prefix && (host.opened || root.dashboard)) ? 1 : 0
         onItemAdded: function (index, item) { root.dashboard = item }
         onItemRemoved: function (index, item) { if (root.dashboard === item) root.dashboard = null }
         Column {
             id: mainColumn
             width: root.width
-            spacing: 14
+            spacing: 10
         Row {
             spacing: 8
             Repeater {
@@ -255,38 +239,44 @@ Item {
                     required property int index
                     required property string modelData
                     text: modelData
+                    flat: true
                     selected: root.tab === index
                     onClicked: root.tab = index
                 }
             }
         }
                 Column {
-                    width:parent.width;spacing:14;visible:root.tab===0
+                    width:parent.width;spacing:10;visible:root.tab===0
                     height:visible?implicitHeight:0
-                    Rectangle {
-                        width:parent.width;height:170;radius:16;border.color:Qt.alpha(root.tint,0.45)
-                        gradient:Gradient {GradientStop{position:0;color:Qt.alpha(root.tint,0.13)}GradientStop{position:1;color:root.card}}
-                        CpuChip {id:heroChip;x:12;y:5;width:160;height:160;busy:root.cpu.busyPct || 0;cores:root.coreLoads;tint:root.tint;stops:root.rampStops;dieFill:Commons.Color.popups.background;glint:root.ink;animate:root.opened&&root.tab===0&&!root.stale&&root.setting('animated',true)}
-                        Column {x:188;y:20;spacing:6
-                            Label{text:'PROCESSOR BUSY';font.pixelSize:11;font.letterSpacing:2}
-                            Row {spacing:10
-                                Text {text:root.stale?'—':(root.cpu.busyPct||0).toFixed(1);color:root.ink;font.pixelSize:52;font.weight:Font.Light}
-                                Label{text:'%';font.pixelSize:18;anchors.bottom:parent.bottom;anchors.bottomMargin:10}
+                    Row {
+                        width: parent.width
+                        spacing: 10
+                        Rectangle {
+                            id: summary
+                            width: Math.round(parent.width * 0.42)
+                            height: 158; radius: 12; color: root.host.card
+                            CpuChip {id:heroChip;x:10;y:23;width:112;height:112;busy:root.cpu.busyPct || 0;cores:root.coreLoads;tint:root.tint;stops:root.rampStops;dieFill:Commons.Color.popups.background;glint:root.ink;animate:root.opened&&root.tab===0&&!root.stale&&root.setting('animated',true)}
+                            Column {x:134;anchors.verticalCenter:parent.verticalCenter;spacing:5;width:parent.width-230
+                                Label{width:parent.width;elide:Text.ElideRight;text:'PROCESSOR BUSY';font.pixelSize:11;font.letterSpacing:1}
+                                Row {spacing:10
+                                    Text {text:root.stale?'—':(root.cpu.busyPct||0).toFixed(1);color:root.ink;font.pixelSize:38;font.weight:Font.Medium}
+                                    Label{text:'%';font.pixelSize:18;anchors.bottom:parent.bottom;anchors.bottomMargin:10}
+                                }
+                                Label{width:parent.width;elide:Text.ElideRight;text:Model.ghz(root.cpu.freq?root.cpu.freq.avg:null)+' average clock  /  '+(root.cpu.threads||0)+' threads on '+(root.cpu.physical||0)+' cores';color:root.inkDim}
+                                Label{text:(root.cpu.model||'Unknown processor')+'  ·  busy = everything except idle and I/O wait';font.pixelSize:10;width:parent.width;elide:Text.ElideRight}
                             }
-                            Label{text:Model.ghz(root.cpu.freq?root.cpu.freq.avg:null)+' average clock  /  '+(root.cpu.threads||0)+' threads on '+(root.cpu.physical||0)+' cores';color:root.inkDim}
-                            Label{text:(root.cpu.model||'Unknown processor')+'  ·  busy = everything except idle and I/O wait';font.pixelSize:10;width:Math.max(240,root.width-330);elide:Text.ElideRight}
+                            Text {anchors.right:parent.right;anchors.rightMargin:20;anchors.top:parent.top;anchors.topMargin:22;text:Model.temp(root.cpu.temp)+'\npackage';color:root.host.inkDim;font.pixelSize:15;horizontalAlignment:Text.AlignRight}
                         }
-                        Text {anchors.right:parent.right;anchors.rightMargin:20;anchors.top:parent.top;anchors.topMargin:22;text:Model.temp(root.cpu.temp)+'\npackage';color:Qt.alpha(root.ink,0.5);font.pixelSize:15;horizontalAlignment:Text.AlignRight}
-                    }
-                    Row {width:parent.width;spacing:10
-                        Stat{width:(parent.width-20)/3;height:96;label:'LOAD · 1 MIN';value:Model.load((root.cpu.load||[0])[0]);hint:Model.pct(root.cpu.loadPct)+' of '+(root.cpu.threads||0)+' threads · 5m '+Model.load((root.cpu.load||[0,0])[1])+' · 15m '+Model.load((root.cpu.load||[0,0,0])[2])}
-                        Stat{width:(parent.width-20)/3;height:96;label:'CLOCK';value:Model.ghz(root.cpu.freq?root.cpu.freq.avg:null);hint:'Fastest thread '+Model.ghz(root.cpu.freq?root.cpu.freq.peak:null)+' · ceiling '+Model.ghz(root.cpu.freq?root.cpu.freq.max:null)}
-                        Stat{width:(parent.width-20)/3;height:96;label:'CPU PRESSURE';value:Model.pct(root.pressure);hint:'Time tasks waited for a CPU · last 10s'}
+                        Grid {width: parent.width - summary.width - 10; columns: 3; spacing: 10
+                            Stat{width:(parent.width-20)/3;height:158;label:'LOAD · 1 MIN';value:Model.load((root.cpu.load||[0])[0]);hint:Model.pct(root.cpu.loadPct)+' of '+(root.cpu.threads||0)+' threads · 5m '+Model.load((root.cpu.load||[0,0])[1])+' · 15m '+Model.load((root.cpu.load||[0,0,0])[2])}
+                            Stat{width:(parent.width-20)/3;height:158;label:'CLOCK';value:Model.ghz(root.cpu.freq?root.cpu.freq.avg:null);hint:'Fastest thread '+Model.ghz(root.cpu.freq?root.cpu.freq.peak:null)+' · ceiling '+Model.ghz(root.cpu.freq?root.cpu.freq.max:null)}
+                            Stat{width:(parent.width-20)/3;height:158;label:'CPU PRESSURE';value:Model.pct(root.pressure);hint:'Time tasks waited for a CPU · last 10s'}
+                        }
                     }
                     Rectangle {width:parent.width;height:242;radius:14;color:root.card;border.color:root.cardEdge
                         Column {anchors.fill:parent;anchors.margins:14;spacing:9
                             Row {width:parent.width;spacing:7
-                                Heading{text:'CONTINUOUS HISTORY';font.pixelSize:12;width:parent.width-222;anchors.verticalCenter:parent.verticalCenter}
+                                Heading{text:'History';font.pixelSize:14;width:parent.width-225;anchors.verticalCenter:parent.verticalCenter}
                                 Repeater{model:[{t:'1 hour',s:3600},{t:'24 hours',s:86400},{t:'7 days',s:604800}]
                                     Action{required property var modelData;text:modelData.t;selected:root.range===modelData.s;implicitWidth:68;implicitHeight:28;onClicked:root.range=modelData.s}
                                 }
@@ -306,17 +296,26 @@ Item {
                                 Heading{text:'EVERY THREAD';font.pixelSize:12;width:parent.width/2}
                                 Label{text:root.cores.filter(function(c){return c.busy>=50}).length+' of '+root.cores.length+' above half load';width:parent.width/2;horizontalAlignment:Text.AlignRight;color:Commons.Color.accent}
                             }
-                            Grid{id:threadGrid;width:parent.width;columns:Math.max(1,Math.min(Math.max(6,Math.floor((coreColumn.width+8)/96)),root.cores.length));columnSpacing:8;rowSpacing:8
-                                Repeater{model:root.cores
-                                    Column{required property var modelData;width:(coreColumn.width-8*(threadGrid.columns-1))/threadGrid.columns;spacing:4
-                                        Row{width:parent.width
-                                            Label{text:'T'+modelData.id;font.pixelSize:10;color:Commons.Color.accent;width:parent.width/2}
-                                            Label{text:Model.pct(modelData.busy);font.pixelSize:10;width:parent.width/2;horizontalAlignment:Text.AlignRight;color:root.ink}
+                            Flickable {
+                                width: parent.width
+                                height: Math.min(224, threadGrid.implicitHeight)
+                                contentWidth: width
+                                contentHeight: threadGrid.implicitHeight
+                                boundsBehavior: Flickable.StopAtBounds
+                                clip: true
+                                Controls.ScrollBar.vertical: Controls.ScrollBar {}
+                                Grid{id:threadGrid;width:parent.width-10;columns:Math.max(1,Math.min(Math.max(6,Math.floor((coreColumn.width+8)/96)),root.cores.length));columnSpacing:8;rowSpacing:8
+                                    Repeater{model:root.cores
+                                        Column{required property var modelData;width:(threadGrid.width-8*(threadGrid.columns-1))/threadGrid.columns;spacing:4
+                                            Row{width:parent.width
+                                                Label{text:'T'+modelData.id;font.pixelSize:10;color:Commons.Color.accent;width:parent.width/2}
+                                                Label{text:Model.pct(modelData.busy);font.pixelSize:10;width:parent.width/2;horizontalAlignment:Text.AlignRight;color:root.ink}
+                                            }
+                                            Rectangle{width:parent.width;height:5;radius:3;color:Util.alpha(root.ink,0.13)
+                                                Rectangle{width:parent.width*Model.clamp(modelData.busy/100,0,1);height:parent.height;radius:3;color:Model.ramp(100-modelData.busy, root.rampStops);Behavior on width{NumberAnimation{duration:800}}}
+                                            }
+                                            Label{text:Model.ghz(modelData.freq)+(modelData.temp!==null&&modelData.temp!==undefined?' · '+Model.temp(modelData.temp):'');font.pixelSize:9}
                                         }
-                                        Rectangle{width:parent.width;height:5;radius:3;color:Util.alpha(root.ink,0.13)
-                                            Rectangle{width:parent.width*Model.clamp(modelData.busy/100,0,1);height:parent.height;radius:3;color:Model.ramp(100-modelData.busy, root.rampStops);Behavior on width{NumberAnimation{duration:800}}}
-                                        }
-                                        Label{text:Model.ghz(modelData.freq)+(modelData.temp!==null&&modelData.temp!==undefined?' · '+Model.temp(modelData.temp):'');font.pixelSize:9}
                                     }
                                 }
                             }

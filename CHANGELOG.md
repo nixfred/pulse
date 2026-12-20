@@ -3,6 +3,19 @@
 The version lives in `manifest.json`. Every release bumps it, adds an entry
 here, and is tagged `vX.Y.Z`: a fix bumps the patch, a new capability the minor.
 
+## 1.6.0 - 2026-12-20
+
+### Changed
+- Overview identifies the highest pressure reading and opens the associated dashboard. Five rows keep their positions as readings change. Compare the last hour, day or week without changing individual dashboard ranges.
+- Constraints ranks all five resources. Select one to inspect every reading, including setup details. Settings and the right-click chooser group the 23 live readouts by resource.
+- Shared navigation, buttons and keyboard focus follow the shell theme. The panel fits shorter screens and keeps long lists inside their own areas.
+
+### Fixed
+- Auto switches immediately across alert levels. Missing or out-of-date samples, unavailable drives and filtered ping probes no longer masquerade as live pressure. About now reports GPU recorder status.
+- Pin and mode save together. Wi-Fi input clears when dismissed, hidden dashboards stop requesting process scans, and invalid navigation keeps the current page.
+- History preserves peak write, upload and latency readings. Network usage accounts for actual poll timing, default interface changes and retried samples. Changing routes discards probe results for the old path.
+- Upgrades preserve settings from duplicate layout entries. Failed publication restores the original checkout and service files, including when a first install fails.
+
 ## 1.5.1 - 2026-12-18
 
 ### Fixed

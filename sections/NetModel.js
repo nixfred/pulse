@@ -1,4 +1,5 @@
 .pragma library
+.import "Constraints.js" as Constraints
 function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, Number(v) || 0)) }
 function num(v) { var n = Number(v); return isFinite(n) ? n : 0 }
 function has(v) { return v !== null && v !== undefined && isFinite(Number(v)) }
@@ -268,11 +269,12 @@ function health(m) {
     var c = m.connectivity || 'unknown'
     if (c === 'portal' || c === 'limited' || c === 'none') h = Math.min(h, 40)
     var p = m.ping || {}
-    if (has(p.internet)) {
+    var filtered = Constraints.filteredPing(m)
+    if (has(p.internet) && !(filtered && Number(p.internet) < 0)) {
         if (Number(p.internet) < 0) h -= 55
         else if (Number(p.internet) > 20) h -= Math.min(40, (Number(p.internet)-20)/180*40)
     }
-    h -= Math.min(40, num(p.loss)*0.8)
+    if (!filtered) h -= Math.min(40, num(p.loss)*0.8)
     if (m.wifi && m.wifi.ssid && has(m.wifi.quality) && Number(m.wifi.quality) < 60) h -= (60-Number(m.wifi.quality))*1.2
     return clamp(h, 0, 100)
 }
@@ -284,11 +286,12 @@ function healthLabel(m) {
     if (c === 'limited') return 'LIMITED CONNECTIVITY'
     if (c === 'none') return 'LINK UP · NO INTERNET'
     var p = m.ping || {}
-    if (has(p.internet) && Number(p.internet) < 0) return 'INTERNET NOT ANSWERING'
-    if (num(p.loss) >= 10) return 'PACKETS ARE GOING MISSING'
+    var filtered = Constraints.filteredPing(m)
+    if (!filtered && has(p.internet) && Number(p.internet) < 0) return 'INTERNET NOT ANSWERING'
+    if (!filtered && num(p.loss) >= 10) return 'PACKETS ARE GOING MISSING'
     if (has(p.internet) && Number(p.internet) > 120) return 'SLOW PATH TO THE INTERNET'
     if (m.wifi && m.wifi.ssid && has(m.wifi.quality) && Number(m.wifi.quality) < 40) return 'WEAK RADIO SIGNAL'
-    return 'CLEAR PATH TO THE INTERNET'
+    return filtered ? 'ICMP PROBE FILTERED' : 'CLEAR PATH TO THE INTERNET'
 }
 function isWifi(m) { return !!(m && m.iface && m.iface.kind === 'wifi' && m.wifi && m.wifi.ssid) }
 function readout(m, mode) {

@@ -510,6 +510,7 @@ def ping_start(host, iface=''):
     try:
         proc = subprocess.Popen(['ping', '-n', '-c', '1', '-W', '1', '--', target], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         proc._started = time.monotonic()
+        proc._obsolete = False
         return proc
     except OSError:
         return None
@@ -543,10 +544,30 @@ def ping_collect(proc):
     return True, float(m.group(1)) if m and proc.returncode == 0 else -1
 
 
+def poll_probes(route, previous, pings, samples):
+    """Drain old probes without attributing their results to a new route."""
+    iface = route.get('iface', '')
+    for key, host in (('gateway', route.get('gateway', '')),
+                      ('internet', route.get('probe', PROBE) if iface else '')):
+        proc = pings[key]
+        if route != previous:
+            samples[key] = []
+            if proc is not None:
+                proc._obsolete = True
+        done, value = ping_collect(proc)
+        if done:
+            if proc is not None and not proc._obsolete:
+                samples[key] = (samples[key] + [value])[-PING_WINDOW:]
+            pings[key] = ping_start(host, iface if key == 'gateway' else '') if host else None
+
+
 def summarize(samples):
+    samples = samples[-PING_WINDOW:]
     good = [s for s in samples if s is not None and s >= 0]
     lost = len([s for s in samples if s is not None and s < 0])
-    return {'avg': sum(good) / len(good) if good else (-1 if lost else None), 'loss': 100 * lost / len(samples) if samples else 0, 'samples': samples[-PING_WINDOW:]}
+    count = len(good) + lost
+    return {'avg': sum(good) / len(good) if good else (-1 if lost else None),
+            'loss': 100 * lost / count if count else None, 'samples': samples}
 
 
 # ----------------------------------------------------------------- window focus (shared with the sibling plugins)
@@ -703,6 +724,16 @@ def db_open():
 
 def record(db, ts, rx, tx, latency, signal, iface, span=HISTORY_INTERVAL):
     newest = db.execute('SELECT MAX(ts) FROM samples').fetchone()[0]
+    # A retry replaces its raw sample. Reverse the original contribution
+    # before updating the hourly rollup, even if the interface changed.
+    old = db.execute('SELECT rx, tx, iface, COALESCE(span, ?) FROM samples WHERE ts=?',
+                     (HISTORY_INTERVAL, ts)).fetchone()
+    if old:
+        rx0, tx0, name, seconds = old
+        hour = int(ts // 3600) * 3600
+        db.execute('UPDATE usage SET rx=rx-?, tx=tx-?, secs=secs-? WHERE hour=? AND iface=?',
+                   (rx0 * seconds, tx0 * seconds, seconds, hour, name))
+        db.execute('DELETE FROM usage WHERE hour=? AND iface=? AND secs<=0', (hour, name))
     db.execute('INSERT OR REPLACE INTO samples VALUES (?,?,?,?,?,?,?,?)',
                (ts, rx, tx, latency, signal, iface, read('/proc/sys/kernel/random/boot_id').strip(), span))
     # Retention is destructive and irreversible, so it only runs when the new
@@ -724,11 +755,11 @@ def history(db, seconds, now=None):
     rows = db.execute('SELECT MIN(ts), AVG(rx), MAX(rx), AVG(tx), AVG(latency), AVG(signal), COUNT(*), boot FROM samples WHERE ts>=? AND ts<=? GROUP BY CAST(ts/? AS INTEGER), boot ORDER BY MIN(ts)', (now - seconds, now, bucket)).fetchall()
     # Bytes are the rate over the time each sample actually covered, summed at
     # full resolution so bucketing cannot change the answer.
-    totals = db.execute('SELECT SUM(rx*COALESCE(span,?)), SUM(tx*COALESCE(span,?)) FROM samples WHERE ts>=? AND ts<=?',
+    totals = db.execute('SELECT SUM(rx*COALESCE(span,?)), SUM(tx*COALESCE(span,?)), MAX(tx), MAX(latency) FROM samples WHERE ts>=? AND ts<=?',
                         (HISTORY_INTERVAL, HISTORY_INTERVAL, now - seconds, now)).fetchone()
     return {'seconds': seconds, 'bucket': bucket, 'now': now, 'points': rows, 'count': sum(r[6] for r in rows),
-            'peakRx': max((r[2] for r in rows), default=0), 'peakTx': max((r[3] or 0 for r in rows), default=0),
-            'peakLatency': max((r[4] or 0 for r in rows), default=0),
+            'peakRx': max((r[2] for r in rows), default=0), 'peakTx': totals[2] or 0,
+            'peakLatency': totals[3] or 0,
             'totalRx': totals[0] or 0, 'totalTx': totals[1] or 0}
 
 
@@ -774,10 +805,9 @@ def usage(db, seconds, now=None):
                           'WHERE hour>=? AND hour<=? GROUP BY 1 ORDER BY 1', (off, bucket, floor, now)).fetchall()
         ifaces = db.execute('SELECT iface, SUM(rx), SUM(tx) FROM usage WHERE hour>=? AND hour<=? GROUP BY iface',
                             (floor, now)).fetchall()
-        # Two interfaces busy in the same hour are one hour of recording, not
-        # two; summing their spans would claim more coverage than time passed.
-        recorded = db.execute('SELECT SUM(s) FROM (SELECT MAX(secs) AS s FROM usage WHERE hour>=? AND hour<=? GROUP BY hour)',
-                              (floor, now)).fetchone()[0] or 0.0
+        # Only the default route is sampled. A handoff splits the same
+        # hour between interfaces, so both spans count towards coverage.
+        recorded = sum(r[3] or 0.0 for r in rows)
     points = [[b * bucket - off, r or 0.0, t or 0.0] for b, r, t, _ in rows]
     ifaces = sorted(([n or '—', r or 0.0, t or 0.0] for n, r, t in ifaces), key=lambda row: -(row[1] + row[2]))
     return {'seconds': window, 'requested': seconds, 'bucket': bucket, 'now': now,
@@ -822,6 +852,38 @@ def processes_wanted():
 
 # ----------------------------------------------------------------- daemon
 
+class TrafficInterval:
+    """Integrate rates over measured time, closing the interval at a handoff."""
+
+    def __init__(self):
+        self.rows = []
+
+    def add(self, db, sample, elapsed):
+        name = sample['iface']['name']
+        if self.rows and self.rows[-1][0]['iface']['name'] != name:
+            self.flush(db)
+        if name and 0 < elapsed <= 4 * HISTORY_INTERVAL:
+            self.rows.append((sample, elapsed))
+
+    def flush(self, db):
+        if not self.rows:
+            return
+        span = sum(duration for _, duration in self.rows)
+
+        def rate(key):
+            return sum(m['rates'][key] * dt for m, dt in self.rows) / span
+
+        def mean(values):
+            valid = [v for v in values if v is not None and v >= 0]
+            return sum(valid) / len(valid) if valid else None
+
+        last = self.rows[-1][0]
+        record(db, last['ts'], rate('rx'), rate('tx'),
+               mean(m['ping']['internet'] for m, _ in self.rows),
+               mean(m['wifi'].get('quality') for m, _ in self.rows), last['iface']['name'], span)
+        self.rows.clear()
+
+
 def daemon():
     with (STATE / 'collector.lock').open('w') as lock:
         try:
@@ -838,7 +900,8 @@ def daemon():
         counters, counted_at, tcp_prev, tcp_at = None, 0, None, 0
         pings = {'gateway': None, 'internet': None}
         samples = {'gateway': [], 'internet': []}
-        acc = {'rx': [], 'tx': [], 'latency': [], 'signal': []}
+        previous_route = {}
+        acc = TrafficInterval()
         last_history = time.monotonic()
         stop = threading.Event()
         def _stop(_sig, _frame):
@@ -855,7 +918,9 @@ def daemon():
                     sampled = time.monotonic()
                     now_counters = netdev()
                     tcp_now = tcp_stats()
-                    speed = rates(counters, now_counters, sampled - counted_at if counters else 0)
+                    elapsed = sampled - counted_at if counters else 0
+                    previous_counters = counters or {}
+                    speed = rates(counters, now_counters, elapsed)
                     counters, counted_at = now_counters, sampled
                     tcp_rates = {k: max(0, tcp_now.get(k, 0) - tcp_prev.get(k, 0)) / (sampled - tcp_at) for k in ('RetransSegs', 'ActiveOpens', 'PassiveOpens', 'InSegs', 'OutSegs')} if tcp_prev and sampled > tcp_at else {}
                     tcp_prev, tcp_at = tcp_now, sampled
@@ -877,32 +942,16 @@ def daemon():
                         cache['talkers'] = dict(EMPTY_TALKERS)
                     was_wanted = wanted
                     route = default_route()
-                    iface = route.get('iface', '')
-                    for key, host in (('gateway', route.get('gateway', '')), ('internet', route.get('probe', PROBE) if iface else '')):
-                        done, value = ping_collect(pings[key])
-                        if done:
-                            if pings[key] is not None:
-                                samples[key] = (samples[key] + [value])[-PING_WINDOW:]
-                            pings[key] = ping_start(host, iface if key == 'gateway' else '') if host else None
-                            if not host:
-                                samples[key] = []
+                    poll_probes(route, previous_route, pings, samples)
+                    previous_route = route
                     m = snapshot(cache, counters, speed, route, samples, tcp_now, tcp_rates)
-                    if iface:
-                        acc['rx'].append(m['rates']['rx'])
-                        acc['tx'].append(m['rates']['tx'])
-                        if m['ping']['internet'] is not None:
-                            acc['latency'].append(m['ping']['internet'] if m['ping']['internet'] >= 0 else None)
-                        if m['wifi'].get('quality') is not None:
-                            acc['signal'].append(m['wifi']['quality'])
+                    name = route.get('iface')
+                    measured = name in previous_counters and name in counters
+                    acc.add(db, m, elapsed if measured else 0)
                     if start - last_history >= HISTORY_INTERVAL:
-                        span = min(4 * HISTORY_INTERVAL, max(1.0, start - last_history))
-                        if iface and acc['rx']:
-                            lat = [v for v in acc['latency'] if v is not None]
-                            record(db, m['ts'], sum(acc['rx']) / len(acc['rx']), sum(acc['tx']) / len(acc['tx']), sum(lat) / len(lat) if lat else None,
-                                   sum(acc['signal']) / len(acc['signal']) if acc['signal'] else None, iface, span)
+                        acc.flush(db)
                         atomic('history.json', {str(s): history(db, s, m['ts']) for s in (3600, 86400, 604800)})
                         atomic('usage.json', {str(s): usage(db, s, m['ts']) for s in USAGE_RANGES})
-                        acc = {'rx': [], 'tx': [], 'latency': [], 'signal': []}
                         last_history = start
                     atomic('snapshot.json', m)
                 except (OSError, sqlite3.Error, RuntimeError, ValueError) as e:
@@ -921,7 +970,10 @@ def daemon():
                             proc.stdout.close()
                         except OSError:
                             pass
-            db.close()
+            try:
+                acc.flush(db)
+            finally:
+                db.close()
 
 
 def medium_jobs(cache):
