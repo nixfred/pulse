@@ -3,6 +3,17 @@
 The version lives in `manifest.json`. Every release bumps it, adds an entry
 here, and is tagged `vX.Y.Z`: a fix bumps the patch, a new capability the minor.
 
+## 1.6.2 - 2026-12-26
+
+- Shortened the second line on horizontal bars. CPU throttling shows LIMIT in
+  the theme's warning or urgent color. The tooltip and IPC keep the full alert.
+- Pinned readings keep their metric and numeric values keep their units.
+
+## 1.6.1 - 2026-12-26
+
+### Changed
+- The horizontal bar takes less room. Values keep their precision, units such as GiB move below the number, and OK marks a clear reading. Hover for the full status. Warnings and pinned metrics stay visible.
+
 ## 1.6.0 - 2026-12-20
 
 ### Changed

@@ -234,7 +234,7 @@ class PanelModelTests(unittest.TestCase):
                 const source = fs.readFileSync(file, 'utf8').replace(/^\.(pragma|import).*$/gm, '')
                 return Function(...Object.keys(imports), source + '\nreturn {' + exports + '}')(...Object.values(imports))
             }
-            const Panel = load('Model.js', 'nextAutoKey,pageIndex')
+            const Panel = load('Model.js', 'nextAutoKey,pageIndex,barReadout')
             const C = load('sections/Constraints.js',
                 'staleSample,leading,median,filteredPing,cpu,ram,disk,net,gpu,lastHourMover')
             const CPU = load('sections/CpuModel.js', 'readout,clamp')
@@ -245,6 +245,39 @@ class PanelModelTests(unittest.TestCase):
         """
         subprocess.run([shutil.which('bun') or shutil.which('node'), '-e', prelude + assertions],
                        cwd=ROOT, check=True, timeout=15)
+
+    def test_compact_bar_preserves_units_alerts_and_full_captions(self):
+        self.run_js("""
+            const disk = {prefix:'disk', sectionTitle:'Disk', headline:'395.2 GiB', tag:'FREE'}
+            const show = (d, auto=true, clear=true) => Panel.barReadout(d, auto, clear, 'LOW SPACE')
+            assert.deepEqual(show(disk), {value:'395.2', caption:'GiB OK', full:'ALL CLEAR'})
+            assert.equal(show(disk, true, false).caption, 'GiB LOW')
+            assert.equal(show(disk, true, false).full, 'DISK · LOW SPACE')
+            assert.equal(show(disk, false).caption, 'GiB FREE')
+            assert.equal(show(disk, false).full, 'DISK · FREE')
+            assert.equal(show({...disk, headline:'—', stale:true}, false).caption, 'OFFLINE')
+            assert.equal(show({...disk, headline:'39.9%'}, false).caption, 'FREE')
+            assert.equal(show(null).full, 'WAITING FOR TELEMETRY')
+            const net = {prefix:'net', sectionTitle:'Network', headline:'2.5 Gbit/s', mode:1, tag:'LINK SPEED'}
+            assert.equal(show(net).caption, 'Gbit/s OK')
+            assert.equal(show(net, false).caption, 'Gbit/s LINK')
+            assert.equal(show(net, false).full, 'NETWORK · LINK SPEED')
+            assert.equal(show({...net, mode:3}).value, net.headline)
+            assert.equal(show({...net, mode:4, tag:'AVAILABLE'}, false).caption, 'AVAILABLE')
+            assert.equal(show({...net, headline:'↓ 1.2M', mode:0}).value, '↓ 1.2M')
+            assert.equal(show({...net, headline:'-55 dBm'}).value, '-55')
+            assert.equal(show({...disk, headline:'24.1%'}).value, '24.1%')
+        """)
+
+    def test_cpu_throttling_fits_under_the_percentage(self):
+        self.run_js("""
+            const cpu = {prefix:'cpu', sectionTitle:'CPU', headline:'3.9%', tag:'BUSY'}
+            const alert = d => Panel.barReadout(d, true, false, 'THROTTLING')
+            assert.deepEqual(alert(cpu), {value:'3.9%', caption:'LIMIT', full:'CPU · THROTTLING'})
+            assert.equal(alert({...cpu, headline:'4.53 GHz'}).caption, 'GHz LIMIT')
+            assert.equal(alert({...cpu, stale:true}).full, 'CPU · OFFLINE')
+            assert.equal(Panel.barReadout(cpu, false, false, 'THROTTLING').caption, 'BUSY')
+        """)
 
     def test_alert_changes_and_muting_override_margin(self):
         self.run_js("""

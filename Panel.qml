@@ -190,22 +190,13 @@ Panel {
 
     readonly property var barDomain: root.barAuto ? root.autoDomain : (root.sectionFor(root.barSource) || root.autoDomain)
     readonly property string barKey: root.barDomain ? root.barDomain.prefix : 'cpu'
-    // In auto mode the second line names the constraint, because the whole
-    // promise is that you can tell what changed without opening anything. When
-    // pinned it names the readout, because then you already know the domain.
     // True when nothing on the machine has reached the point of costing you
     // something you would notice.
     readonly property bool allClear: !!root.worst && !root.worst.stale && root.worst.concern < Constraints.LOW
     readonly property bool barAllClear: !!root.activeWorst && !root.activeWorst.stale && root.activeWorst.concern < Constraints.LOW
-    readonly property string barCaption: {
-        if (!root.barDomain) return 'WAITING FOR TELEMETRY'
-        if (root.barDomain.stale) return root.barDomain.sectionTitle.toUpperCase() + ' · OFFLINE'
-        if (!root.barAuto) return root.barDomain.sectionTitle.toUpperCase() + ' · ' + root.barDomain.tag
-        // Naming a "constraint" that scores 0.004 makes the icon sound alarmed
-        // about nothing. When nothing (unsnoozed) is tight, say so.
-        if (root.barAllClear) return 'ALL CLEAR'
-        return root.barDomain.sectionTitle.toUpperCase() + ' · ' + Constraints.shortLabel(root.barDomain.topConstraint)
-    }
+    readonly property var barReadout: Model.barReadout(root.barDomain, root.barAuto, root.barAllClear,
+        root.barDomain ? Constraints.shortLabel(root.barDomain.topConstraint) : '')
+    readonly property string barCaption: root.barReadout.full
     readonly property string barLabel: root.barAuto ? 'Auto' : (barDomain ? barDomain.sectionTitle : barSource)
     readonly property string barSummary: {
         var d = root.barDomain
@@ -278,7 +269,7 @@ Panel {
         return JSON.stringify({
             opened: root.opened, active: root.active, version: root.version,
             chooseMode: root.chooseMode, barSource: root.barSource, barKey: root.barKey,
-            barCaption: root.barCaption, snoozed: root.activeSnoozes(),
+            barCaption: root.barCaption, barText: root.barReadout.caption, snoozed: root.activeSnoozes(),
             highPulseActive: root.highPulseActive,
             // Content geometry, so a caller can crop a screenshot to the panel
             // without guessing where it ends.
@@ -290,7 +281,7 @@ Panel {
             // What the entry reserves on the bar, and what it actually draws.
             // The first must never be smaller than the second, or the widget
             // paints over its neighbour.
-            barReserved: Math.round(button.implicitWidth), barDrawn: Math.round(barRow.implicitWidth + 12),
+            barReserved: Math.round(button.implicitWidth), barDrawn: Math.round(barRow.implicitWidth + button.horizontalInset),
             panelPad: panel.padding,
             cpu: cpuSection.status ? JSON.parse(cpuSection.status()) : null,
             ram: ramSection.status ? JSON.parse(ramSection.status()) : null,
@@ -349,15 +340,15 @@ Panel {
     // ONE icon. That is the whole point of the merge: not four chips sharing a
     // button, but a single readout that is always showing you the thing that
     // matters most right now. The chip itself is the constrained domain's own
-    // chip, so the shape and colour change with it, and the caption underneath
-    // names the domain and what is constraining it.
+    // chip, so the shape and colour change with it.
     WidgetButton {
         id: button
         anchors.fill: parent
         bar: root.bar
         labelVisible: false
         hasVisualContent: true
-        fixedWidth: vertical ? -1 : barRow.implicitWidth + 12
+        readonly property int horizontalInset: vertical ? 0 : 4
+        fixedWidth: vertical ? -1 : barRow.implicitWidth + horizontalInset
         // Without this, a left or right bar sizes the button from the hidden
         // label — about one text line — while the content is a chip plus two
         // stacked lines, and the entry collapses.
@@ -368,6 +359,7 @@ Panel {
             var name = 'Pulse' + (root.version !== '' ? ' v' + root.version : '')
             var lines = [root.barAuto ? name + ' · following the biggest constraint'
                                       : name + ' · pinned to ' + (root.barDomain ? root.barDomain.sectionTitle : root.barSource)]
+            lines.push(root.barCaption)
             for (var i = 0; i < root.domains.length; i++) {
                 var d = root.domains[i]
                 if (!d) continue
@@ -423,12 +415,15 @@ Panel {
             id: barRow
             anchors.centerIn: parent
             columns: button.vertical ? 1 : 2
-            columnSpacing: 5
+            columnSpacing: 1
             rowSpacing: 2
             horizontalItemAlignment: Grid.AlignHCenter
             verticalItemAlignment: Grid.AlignVCenter
             Loader {
                 id: chipLoader
+                // The GPU has a separate VRAM gauge to the right of its die.
+                width: button.vertical ? 28 : root.barKey === 'gpu' ? 25 : 22
+                height: button.vertical ? 25 : 22
                 // Keyed on the domain so the chip is rebuilt when the icon
                 // switches, rather than a stale one being re-bound.
                 sourceComponent: root.barDomain ? root.barDomain.barChip : null
@@ -438,17 +433,20 @@ Panel {
                 // Wider than the bar at 8 px, a headline breaks at its last
                 // space ("18.5" over "GiB"), never inside a unit as word
                 // wrapping does ("1 Gbit/" over "s").
-                TextMetrics {
+                FontMetrics {
                     id: headlineMetrics
                     font.family: Style.font.family
                     font.pixelSize: 8
                     font.bold: true
-                    text: root.barDomain ? root.barDomain.headline : '—'
                 }
                 Text {
                     id: barHeadline
-                    text: button.vertical && headlineMetrics.width > button.barSize - 2
-                          ? headlineMetrics.text.replace(/ (?=\S+$)/, '\n') : headlineMetrics.text
+                    text: {
+                        if (!button.vertical || !root.barDomain) return root.barReadout.value
+                        const reading = root.barDomain.headline
+                        return headlineMetrics.boundingRect(reading).width > button.barSize - 2
+                             ? reading.replace(/ (?=\S+$)/, '\n') : reading
+                    }
                     color: root.barForeground
                     font.family: Style.font.family
                     font.pixelSize: button.vertical ? 10 : 12
@@ -463,11 +461,13 @@ Panel {
                 }
                 Text {
                     id: barCaptionText
-                    text: root.barCaption
-                    color: root.barDomain ? root.barDomain.barCaptionInk : root.barForeground
+                    text: root.barReadout.caption
+                    color: !root.barDomain ? root.barForeground
+                         : root.barAuto && !root.barDomain.stale && root.barDomain.concern >= Constraints.LOW
+                         ? root.severityColor(root.barDomain.concern) : root.barDomain.barCaptionInk
                     visible: !button.vertical
-                    font.pixelSize: 7
-                    font.letterSpacing: 0.6
+                    font.family: barHeadline.font.family
+                    font.pixelSize: 8
                     font.bold: true
                     elide: Text.ElideRight
                     width: Math.min(implicitWidth, button.captionCeiling)

@@ -35,6 +35,9 @@ In **Auto**, the bar follows the highest pressure among resources you haven't
 snoozed. A small margin prevents rapid switching between similar readings.
 A higher alert level or an offline recorder takes priority immediately.
 When every resource is snoozed, the bar follows the overall leader again.
+On a horizontal bar the chip identifies the resource. The short line below
+the reading shows its unit and status. For example, **LIMIT** on the CPU
+chip means the processor is throttling. Hover for the full description.
 
 ## Inspect the evidence
 
